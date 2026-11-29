@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { Select } from './common/Select';
 import { useAuth } from '../context/AuthContext';
-import { warehouseDb } from '../db/storage';
+import { warehouseDb, APP_SETTINGS_CHANGED_EVENT } from '../db/storage';
 import {
   ItemMaster,
   ReceivingDocument,
@@ -272,6 +272,7 @@ export const ReceivingModule: React.FC<ReceivingModuleProps> = ({ onNavigate, on
   // Satuan dan harga acuan hanya dari Master Barang dan riwayat belanja, bukan katalog di kode.
   const getItemReference = useMemo(() => buildItemReference(items, expenses), [items, expenses]);
   const purchaseOrders = useMemo(() => warehouseDb.getPurchaseOrders(), [dataVersion]);
+  const poReceivingDrafts = useMemo(() => warehouseDb.getPoReceivingDrafts(), [dataVersion]);
 
   // Sinkronisasi realtime otomatis saat ada perubahan di database Supabase Cloud
   useEffect(() => {
@@ -280,9 +281,11 @@ export const ReceivingModule: React.FC<ReceivingModuleProps> = ({ onNavigate, on
     };
     window.addEventListener('sppg_storage_items_changed', handleSync);
     window.addEventListener('sppg_warehouse_sync', handleSync);
+    window.addEventListener(APP_SETTINGS_CHANGED_EVENT, handleSync);
     return () => {
       window.removeEventListener('sppg_storage_items_changed', handleSync);
       window.removeEventListener('sppg_warehouse_sync', handleSync);
+      window.removeEventListener(APP_SETTINGS_CHANGED_EVENT, handleSync);
     };
   }, []);
 
@@ -1966,6 +1969,22 @@ export const ReceivingModule: React.FC<ReceivingModuleProps> = ({ onNavigate, on
                     const menuMatch = po.notes?.match(/^PO dibuat otomatis dari Perencanaan Menu:[ \t]*(.+)/i);
                     const cleanMenuName = menuMatch ? menuMatch[1].trim() : '';
                     const revisionCount = po.notes?.match(/^Revisi \d+/gm)?.length || 0;
+                    const draft = !isFinished ? poReceivingDrafts[po.id] : undefined;
+                    const poItemIds = draft ? new Set(po.items.map(it => it.id)) : null;
+                    const validDraftItems = draft
+                      ? draft.items.filter(it => it.poiId.startsWith('POI-LUAR-') || poItemIds!.has(it.poiId))
+                      : [];
+                    const draftExtraCount = validDraftItems.filter(it => it.poiId.startsWith('POI-LUAR-')).length;
+                    const draftWeighedCount = validDraftItems.filter(it => Number(it.actualQty) > 0).length;
+                    const draftTotalItems = po.items.length + draftExtraCount;
+                    const draftSavedTime = draft?.savedAt
+                      ? (() => {
+                          const dt = new Date(draft.savedAt);
+                          return Number.isNaN(dt.getTime())
+                            ? ''
+                            : dt.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', hour12: false }).replace('.', ':');
+                        })()
+                      : '';
 
                     return (
                       <div
@@ -2049,6 +2068,14 @@ export const ReceivingModule: React.FC<ReceivingModuleProps> = ({ onNavigate, on
                               <span className="font-semibold text-amber-700">Harga belum diisi</span>
                             )}
                           </div>
+                          {draft && (
+                            <div className="px-2.5 py-1.5 rounded-md bg-sky-50 border border-sky-200 text-[11px] text-sky-900 flex items-center justify-between gap-2">
+                              <span className="font-medium truncate">
+                                Draft tersimpan · {draftWeighedCount}/{draftTotalItems} ditimbang
+                              </span>
+                              {draftSavedTime && <span className="font-mono text-sky-800 shrink-0 tabular-nums">{draftSavedTime}</span>}
+                            </div>
+                          )}
                           {/* Aksi utama satu baris penuh; aksi pendukung di baris bawahnya supaya label tidak terlipat */}
                           {!isFinished && (
                             <button
@@ -2057,7 +2084,7 @@ export const ReceivingModule: React.FC<ReceivingModuleProps> = ({ onNavigate, on
                               className={`${BTN_PRIMARY} w-full`}
                             >
                               <Scale className="w-4 h-4" />
-                              Timbang & terima
+                              {draft ? 'Lanjutkan draft' : 'Timbang & terima'}
                             </button>
                           )}
                           <div className="flex items-center gap-1.5">

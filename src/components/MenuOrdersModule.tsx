@@ -4564,25 +4564,26 @@ export const MenuOrdersModule: React.FC<MenuOrdersModuleProps> = ({onNavigate, o
                   </div>
                 ) : (
                 <>
-                <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
-                  <div>
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                  <div className="min-w-0 flex-1">
                     <h3 className="text-sm font-semibold text-slate-800">Bahan per supplier</h3>
-                    <p className="text-[11px] text-slate-600">Satu kelompok supplier jadi satu PO. Supplier di luar daftar bisa diketik langsung. Pindah sel dengan panah atau Enter.</p>
+                    <p className="text-[11px] text-slate-600 mt-0.5">Satu kelompok supplier jadi satu PO. Supplier di luar daftar bisa diketik langsung. Pindah sel dengan panah atau Enter.</p>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+                  <div className="flex flex-wrap md:flex-nowrap items-center gap-2 shrink-0 w-full md:w-auto">
                     <button
                       type="button"
                       onClick={() => setIsWaPoModalOpen(true)}
-                      className={BTN_SECONDARY}
+                      className={`${BTN_SECONDARY} flex-1 md:flex-none`}
                       title="Tempel daftar order dari WhatsApp, cek kesesuaian bahan, lalu masukkan ke daftar PO">
-                      <ClipboardPaste className="w-3.5 h-3.5 text-slate-600" />
+                      <ClipboardPaste className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                       Tempel dari WhatsApp
                     </button>
                     <button
                       type="button"
                       onClick={handleApplyPoTemplate}
-                      className={BTN_SECONDARY}
+                      className={`${BTN_SECONDARY} flex-1 md:flex-none`}
                       title="Bahan yang sering dipesan di PO menu 30 hari terakhir, lengkap dengan jumlah, jam datang, dan supplier terakhirnya">
+                      <RotateCcw className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                       Pakai bahan rutin{routinePoRows.length > 0 ? ` (${routinePoRows.length})` : ""}
                     </button>
                   </div>

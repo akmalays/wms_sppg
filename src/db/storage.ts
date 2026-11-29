@@ -33,6 +33,7 @@ import {
   PurchaseOrderStatus,
   WeighedPoItemInput,
   ReceivePoMetadata,
+  PoReceivingDraft,
 } from '../types/warehouse';
 import {
   REAL_NONFOOD_EXPENSES,
@@ -4867,6 +4868,7 @@ class WarehouseDatabase {
       if (!po || po.status === 'SELESAI') return;
       const note = `Ditutup tanpa timbang: ${reason}`;
       this.savePurchaseOrder({ ...po, status: 'SELESAI', notes: po.notes ? `${po.notes}\n${note}` : note }, user);
+      this.deletePoReceivingDraft(id, user);
       this.logAudit(user, 'PO_UPDATED', 'RECEIVING', po.id, `PO ${po.poNumber} (${po.supplierName}) ditutup tanpa timbang: ${reason}`);
       closed += 1;
     });
@@ -4877,6 +4879,7 @@ class WarehouseDatabase {
     const idx = this.purchaseOrders.findIndex(p => p.id === id);
     if (idx < 0) return false;
     const deleted = this.purchaseOrders.splice(idx, 1)[0];
+    this.deletePoReceivingDraft(id, user);
 
     // Direct delete from Supabase Cloud
     if (isSupabaseConfigured()) {
@@ -5444,6 +5447,7 @@ class WarehouseDatabase {
     };
 
     this.purchaseOrders[poIndex] = updatedPo;
+    this.deletePoReceivingDraft(poId, user);
 
     this.pushReceivingSequence(receivingId, [
       ...cloudSteps,
@@ -5626,6 +5630,7 @@ class WarehouseDatabase {
           removeFromPrintPool(po.id);
           removeFromPrintPool(po.poNumber);
         } catch {}
+        this.deletePoReceivingDraft(po.id, user);
       });
       setStored(STORAGE_KEYS.PURCHASE_ORDERS, this.purchaseOrders);
 
@@ -6437,6 +6442,50 @@ class WarehouseDatabase {
       supabase.from('app_settings').upsert({ key, value, updated_at: new Date().toISOString(), updated_by: user?.name || null })
     );
     if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(APP_SETTINGS_CHANGED_EVENT));
+  }
+
+  // --- DRAFT PENERIMAAN BAHAN PO ---
+  // Disimpan di app_settings agar tersimpan lokal seketika dan tersinkron lintas perangkat tanpa migrasi tabel baru.
+  public getPoReceivingDrafts(): Record<string, PoReceivingDraft> {
+    const raw = this.getAppSetting<Record<string, PoReceivingDraft>>('po_receiving_drafts', {});
+    if (!raw || typeof raw !== 'object') return {};
+    const out: Record<string, PoReceivingDraft> = {};
+    for (const [poId, draft] of Object.entries(raw)) {
+      if (draft && typeof draft === 'object' && Array.isArray(draft.items)) {
+        out[poId] = draft;
+      }
+    }
+    return out;
+  }
+
+  public getPoReceivingDraft(poId: string): PoReceivingDraft | null {
+    if (!poId) return null;
+    return this.getPoReceivingDrafts()[poId] || null;
+  }
+
+  public savePoReceivingDraft(
+    poId: string,
+    draft: Omit<PoReceivingDraft, 'poId' | 'savedAt' | 'savedBy'>,
+    user?: User
+  ): PoReceivingDraft {
+    const current = this.getPoReceivingDrafts();
+    const saved: PoReceivingDraft = {
+      ...draft,
+      poId,
+      savedAt: new Date().toISOString(),
+      savedBy: user?.name,
+    };
+    this.saveAppSetting('po_receiving_drafts', { ...current, [poId]: saved }, user);
+    return saved;
+  }
+
+  public deletePoReceivingDraft(poId: string, user?: User): void {
+    if (!poId) return;
+    const current = this.getPoReceivingDrafts();
+    if (!current[poId]) return;
+    const next = { ...current };
+    delete next[poId];
+    this.saveAppSetting('po_receiving_drafts', next, user);
   }
 
   // --- USERS MANAGEMENT ---

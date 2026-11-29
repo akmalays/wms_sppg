@@ -1,10 +1,11 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useConfirm } from '../context/ConfirmContext';
 import {
   PurchaseOrderNota,
   PurchaseOrderItem,
   WeighedPoItemInput,
   ReceivePoMetadata,
+  PoReceivingDraft,
 } from '../types/warehouse';
 import { useAuth } from '../context/AuthContext';
 import { warehouseDb } from '../db/storage';
@@ -56,6 +57,144 @@ const formatShortDate = (iso?: string): string => {
   return dt.toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
 };
 
+const formatSavedTime = (iso?: string): string => {
+  if (!iso) return '';
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return '';
+  return dt.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', hour12: false }).replace('.', ':');
+};
+
+interface PoFormSnapshot {
+  receiveDate: string;
+  arrivalTime: string;
+  deliveryNoteNo: string;
+  courierName: string;
+  generalNotes: string;
+  supplierByPoiId: Record<string, string>;
+  packByPoiId: Record<string, { price: string; size: string }>;
+  extraCosts: ExtraCost[];
+  autoUpdateStock: boolean;
+  autoRecordExpense: boolean;
+  items: WeighedPoItemInput[];
+}
+
+const buildFreshFormState = (po: PurchaseOrderNota): PoFormSnapshot => {
+  const now = new Date();
+  const currentHours = String(now.getHours()).padStart(2, '0');
+  const currentMinutes = String(now.getMinutes()).padStart(2, '0');
+  const items: WeighedPoItemInput[] = (po.items || []).map(it => {
+    // PO lama bisa berisi 0,1 Pcs; satuan hitung selalu dibulatkan (minimal 1)
+    const defaultQty = normalizeQtyForUnit(Number(it.quantity) || 1, it.unit);
+    const defaultPrice = Number(it.unitPrice) || 0;
+    return {
+      poiId: it.id,
+      itemId: it.itemId,
+      name: it.name,
+      category: it.category || 'Bahan Makanan',
+      unit: it.unit || 'Kg',
+      targetQty: defaultQty,
+      actualQty: 0,
+      unitPrice: defaultPrice,
+      subtotal: 0,
+      notes: it.notes || '',
+      conditionNote: '',
+    };
+  });
+  return {
+    arrivalTime: `${currentHours}:${currentMinutes}`,
+    receiveDate: localDateIso(now),
+    deliveryNoteNo: '',
+    generalNotes: '',
+    courierName: '',
+    supplierByPoiId: isPendingSupplierPo(po) ? {} : Object.fromEntries((po.items || []).map(it => [it.id, po.supplierName])),
+    packByPoiId: {},
+    extraCosts: [],
+    autoUpdateStock: true,
+    // A nota made from existing expense rows already has its spending recorded
+    autoRecordExpense: !(po.relatedExpenseIds && po.relatedExpenseIds.length > 0),
+    items,
+  };
+};
+
+// Gabungkan draft tersimpan dengan daftar bahan PO terbaru (jaga-jaga bila PO sempat direvisi sebelum dilanjutkan)
+const restoreDraftFormState = (po: PurchaseOrderNota, draft: PoReceivingDraft): PoFormSnapshot => {
+  const fresh = buildFreshFormState(po);
+  const savedByPoiId = new Map((draft.items || []).map(it => [it.poiId, it]));
+
+  const mergedPoItems: WeighedPoItemInput[] = fresh.items.map(base => {
+    const saved = savedByPoiId.get(base.poiId);
+    if (!saved) return base;
+    const actualQty = Math.max(0, Number(saved.actualQty) || 0);
+    const unitPrice = saved.unitPrice !== undefined ? Math.max(0, Number(saved.unitPrice) || 0) : base.unitPrice;
+    return {
+      ...base,
+      actualQty,
+      unitPrice,
+      subtotal: Math.round(actualQty * unitPrice),
+      conditionNote: saved.conditionNote || '',
+    };
+  });
+
+  const extraItems: WeighedPoItemInput[] = (draft.items || [])
+    .filter(isExtraItem)
+    .map(it => {
+      const actualQty = Math.max(0, Number(it.actualQty) || 0);
+      const unitPrice = Math.max(0, Number(it.unitPrice) || 0);
+      return {
+        ...it,
+        targetQty: 0,
+        actualQty,
+        unitPrice,
+        subtotal: Math.round(actualQty * unitPrice),
+        notes: it.notes || EXTRA_NOTE,
+        conditionNote: it.conditionNote || '',
+      };
+    });
+
+  const items = [...mergedPoItems, ...extraItems];
+  const validIds = new Set(items.map(it => it.poiId));
+
+  const supplierByPoiId: Record<string, string> = { ...fresh.supplierByPoiId };
+  if (draft.supplierByPoiId && typeof draft.supplierByPoiId === 'object') {
+    for (const [id, name] of Object.entries(draft.supplierByPoiId)) {
+      if (validIds.has(id) && typeof name === 'string') {
+        supplierByPoiId[id] = name;
+      }
+    }
+  }
+
+  const packByPoiId: Record<string, { price: string; size: string }> = {};
+  if (draft.packByPoiId && typeof draft.packByPoiId === 'object') {
+    for (const [id, pack] of Object.entries(draft.packByPoiId)) {
+      if (validIds.has(id) && pack && typeof pack === 'object') {
+        packByPoiId[id] = {
+          price: typeof pack.price === 'string' ? pack.price : '',
+          size: typeof pack.size === 'string' ? pack.size : '',
+        };
+      }
+    }
+  }
+
+  return {
+    receiveDate: draft.receiveDate || fresh.receiveDate,
+    arrivalTime: draft.arrivalTime || fresh.arrivalTime,
+    deliveryNoteNo: draft.deliveryNoteNo || '',
+    courierName: draft.courierName || '',
+    generalNotes: draft.generalNotes || '',
+    supplierByPoiId,
+    packByPoiId,
+    extraCosts: Array.isArray(draft.extraCosts) ? draft.extraCosts : [],
+    autoUpdateStock: typeof draft.autoUpdateStock === 'boolean' ? draft.autoUpdateStock : true,
+    autoRecordExpense:
+      po.relatedExpenseIds && po.relatedExpenseIds.length > 0
+        ? false
+        : typeof draft.autoRecordExpense === 'boolean'
+        ? draft.autoRecordExpense
+        : true,
+    items,
+  };
+};
+
 export const PoReceivingWeighingModal: React.FC<PoReceivingWeighingModalProps> = ({
   isOpen,
   onClose,
@@ -89,50 +228,57 @@ export const PoReceivingWeighingModal: React.FC<PoReceivingWeighingModalProps> =
   const [packByPoiId, setPackByPoiId] = useState<Record<string, { price: string; size: string }>>({});
   // Biaya tambahan supplier (selep, kresek) yang ikut ditagih di nota
   const [extraCosts, setExtraCosts] = useState<ExtraCost[]>([]);
+  // Metadata draft penerimaan yang tersimpan untuk PO ini (null bila belum ada draft)
+  const [draftMeta, setDraftMeta] = useState<{ savedAt: string; savedBy?: string } | null>(null);
+  const [isDirty, setIsDirty] = useState(false);
+  const [headerTouched, setHeaderTouched] = useState(false);
 
-  // Initialize data when modal opens
+  const isDirtyRef = useRef(false);
+  const submittedRef = useRef(false);
+  const draftMetaRef = useRef<{ savedAt: string; savedBy?: string } | null>(null);
+  draftMetaRef.current = draftMeta;
+
+  const markDirty = useCallback((touchedHeader = false) => {
+    isDirtyRef.current = true;
+    setIsDirty(true);
+    if (touchedHeader) setHeaderTouched(true);
+  }, []);
+
+  const applyFormSnapshot = useCallback((snap: PoFormSnapshot) => {
+    setArrivalTime(snap.arrivalTime);
+    setReceiveDate(snap.receiveDate);
+    setDeliveryNoteNo(snap.deliveryNoteNo);
+    setGeneralNotes(snap.generalNotes);
+    setCourierName(snap.courierName);
+    setSupplierByPoiId(snap.supplierByPoiId);
+    setPackByPoiId(snap.packByPoiId);
+    setExtraCosts(snap.extraCosts);
+    setAutoUpdateStock(snap.autoUpdateStock);
+    setAutoRecordExpense(snap.autoRecordExpense);
+    setItems(snap.items);
+    setQtyDrafts({});
+    setPriceDrafts({});
+  }, []);
+
+  // Initialize data when modal opens (pulihkan draft bila sebelumnya sempat ditutup sebelum Simpan penerimaan)
   useEffect(() => {
     if (po && isOpen) {
-      const now = new Date();
-      const currentHours = String(now.getHours()).padStart(2, '0');
-      const currentMinutes = String(now.getMinutes()).padStart(2, '0');
-      // Disimpan "HH:MM" untuk input jam; dikirim sebagai "HH.MM" seperti format jam di bagian lain aplikasi
-      setArrivalTime(`${currentHours}:${currentMinutes}`);
-      setReceiveDate(localDateIso(now));
-      // Nomor surat jalan, hasil timbang, dan kondisi diisi petugas dari barang yang benar-benar datang
-      setDeliveryNoteNo('');
-      setGeneralNotes('');
-      setCourierName('');
-      setSupplierByPoiId(
-        isPendingSupplierPo(po) ? {} : Object.fromEntries((po.items || []).map(it => [it.id, po.supplierName]))
-      );
-      // A nota made from existing expense rows already has its spending recorded
-      setAutoRecordExpense(!(po.relatedExpenseIds && po.relatedExpenseIds.length > 0));
+      submittedRef.current = false;
+      isDirtyRef.current = false;
+      setIsDirty(false);
+      setHeaderTouched(false);
 
-      const initialItems: WeighedPoItemInput[] = (po.items || []).map(it => {
-        // PO lama bisa berisi 0,1 Pcs; satuan hitung selalu dibulatkan (minimal 1)
-        const defaultQty = normalizeQtyForUnit(Number(it.quantity) || 1, it.unit);
-        const defaultPrice = Number(it.unitPrice) || 0;
-        return {
-          poiId: it.id,
-          itemId: it.itemId,
-          name: it.name,
-          category: it.category || 'Bahan Makanan',
-          unit: it.unit || 'Kg',
-          targetQty: defaultQty,
-          actualQty: 0,
-          unitPrice: defaultPrice,
-          subtotal: 0,
-          notes: it.notes || '',
-          conditionNote: '',
-        };
-      });
-
-      setItems(initialItems);
-      setQtyDrafts({});
-      setExtraCosts([]);
+      const savedDraft = po.status !== 'SELESAI' ? warehouseDb.getPoReceivingDraft(po.id) : null;
+      if (savedDraft) {
+        applyFormSnapshot(restoreDraftFormState(po, savedDraft));
+        setDraftMeta({ savedAt: savedDraft.savedAt, savedBy: savedDraft.savedBy });
+      } else {
+        applyFormSnapshot(buildFreshFormState(po));
+        setDraftMeta(null);
+      }
     }
-  }, [po, isOpen]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [po?.id, isOpen, applyFormSnapshot]);
 
   // Satuan stok tiap bahan di Master Barang, untuk konversi (mis. Gram -> Kg) saat stok bertambah
   const stockUnitByIndex = useMemo(() => {
@@ -170,13 +316,135 @@ export const PoReceivingWeighingModal: React.FC<PoReceivingWeighingModalProps> =
   const supplierOptions = useMemo(() => warehouseDb.getSuppliers().filter(s => s.isActive !== false).map(s => s.name), [isOpen]);
   const masterItems = useMemo(() => warehouseDb.getItems().filter(i => i.isActive !== false), [isOpen]);
 
+  const isAlreadyReceived = po?.status === 'SELESAI';
+  const pendingSupplier = po ? isPendingSupplierPo(po) : false;
+  const plannedSupplier = po ? (pendingSupplier ? '' : po.supplierName) : '';
+
+  const draftPayload = useMemo<PoFormSnapshot>(
+    () => ({
+      receiveDate,
+      arrivalTime,
+      deliveryNoteNo,
+      courierName,
+      generalNotes,
+      supplierByPoiId,
+      packByPoiId,
+      extraCosts,
+      autoUpdateStock,
+      autoRecordExpense,
+      items,
+    }),
+    [
+      receiveDate,
+      arrivalTime,
+      deliveryNoteNo,
+      courierName,
+      generalNotes,
+      supplierByPoiId,
+      packByPoiId,
+      extraCosts,
+      autoUpdateStock,
+      autoRecordExpense,
+      items,
+    ]
+  );
+
+  const hasMeaningfulData = useMemo(() => {
+    if (!po) return false;
+    if (deliveryNoteNo.trim() || courierName.trim() || generalNotes.trim()) return true;
+    if (headerTouched) return true;
+    if (items.some(isExtraItem)) return true;
+    if (items.some(it => it.actualQty > 0 || (it.conditionNote || '').trim() !== '')) return true;
+    const origPriceById = new Map((po.items || []).map(it => [it.id, Number(it.unitPrice) || 0]));
+    if (items.some(it => !isExtraItem(it) && it.unitPrice !== (origPriceById.get(it.poiId) ?? 0))) return true;
+    const defaultSup = plannedSupplier.trim().toLowerCase();
+    if (items.some(it => !isExtraItem(it) && (supplierByPoiId[it.poiId] || '').trim().toLowerCase() !== defaultSup)) return true;
+    if (Object.values(packByPoiId).some(p => p && (p.price.trim() !== '' || p.size.trim() !== ''))) return true;
+    if (extraCosts.some(c => c.label.trim() !== '' || c.amount > 0)) return true;
+    return false;
+  }, [po, deliveryNoteNo, courierName, generalNotes, headerTouched, items, plannedSupplier, supplierByPoiId, packByPoiId, extraCosts]);
+
+  const draftPayloadRef = useRef(draftPayload);
+  draftPayloadRef.current = draftPayload;
+  const hasMeaningfulRef = useRef(hasMeaningfulData);
+  hasMeaningfulRef.current = hasMeaningfulData;
+
+  // Simpan draft otomatis saat petugas mengetik agar aman bila browser tertutup mendadak
+  useEffect(() => {
+    if (!isOpen || !po || isAlreadyReceived || isSubmitting || !isDirty || submittedRef.current) return;
+    const timer = window.setTimeout(() => {
+      if (submittedRef.current) return;
+      if (hasMeaningfulRef.current) {
+        const saved = warehouseDb.savePoReceivingDraft(po.id, draftPayloadRef.current, currentUser);
+        setDraftMeta({ savedAt: saved.savedAt, savedBy: saved.savedBy });
+      } else if (draftMetaRef.current) {
+        warehouseDb.deletePoReceivingDraft(po.id, currentUser);
+        setDraftMeta(null);
+      }
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [isOpen, po?.id, isAlreadyReceived, isSubmitting, isDirty, draftPayload, currentUser]);
+
+  // Cadangan saat tab di-refresh atau ditutup langsung sebelum tombol tutup diklik
+  useEffect(() => {
+    if (!isOpen || !po || isAlreadyReceived) return;
+    const handleBeforeUnload = () => {
+      if (submittedRef.current || !isDirtyRef.current) return;
+      if (hasMeaningfulRef.current) {
+        warehouseDb.savePoReceivingDraft(po.id, draftPayloadRef.current, currentUser);
+      } else if (draftMetaRef.current) {
+        warehouseDb.deletePoReceivingDraft(po.id, currentUser);
+      }
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [isOpen, po?.id, isAlreadyReceived, currentUser]);
+
   if (!isOpen || !po) return null;
 
-  const isAlreadyReceived = po.status === 'SELESAI';
-  const pendingSupplier = isPendingSupplierPo(po);
-  const plannedSupplier = pendingSupplier ? '' : po.supplierName;
   const poScheduleDate = (po.deliveryDate || po.date || '').slice(0, 10);
   const isDateDifferentFromPo = Boolean(poScheduleDate && receiveDate && receiveDate.slice(0, 10) !== poScheduleDate);
+
+  const handleCloseModal = (explicitDraftClick = false) => {
+    if (isSubmitting) return;
+    if (!isAlreadyReceived && !submittedRef.current) {
+      if (isDirtyRef.current) {
+        if (hasMeaningfulRef.current) {
+          warehouseDb.savePoReceivingDraft(po.id, draftPayloadRef.current, currentUser);
+          toast.info(
+            `Draft penerimaan ${po.poNumber} tersimpan. Buka lagi kapan saja sebelum Simpan penerimaan.`,
+            'Draft Tersimpan'
+          );
+        } else if (draftMetaRef.current) {
+          warehouseDb.deletePoReceivingDraft(po.id, currentUser);
+        }
+      } else if (explicitDraftClick && draftMetaRef.current) {
+        toast.info(
+          `Draft penerimaan ${po.poNumber} tetap tersimpan. Buka lagi kapan saja sebelum Simpan penerimaan.`,
+          'Draft Tersimpan'
+        );
+      }
+    }
+    onClose();
+  };
+
+  const handleDiscardDraft = async () => {
+    if (isSubmitting) return;
+    const ok = await askConfirm({
+      title: 'Hapus draft penerimaan?',
+      message: `Hasil timbang, harga, dan catatan sementara untuk ${po.poNumber} akan dikosongkan kembali.`,
+      confirmText: 'Hapus draft',
+      variant: 'warning',
+    });
+    if (!ok) return;
+    warehouseDb.deletePoReceivingDraft(po.id, currentUser);
+    applyFormSnapshot(buildFreshFormState(po));
+    setDraftMeta(null);
+    isDirtyRef.current = false;
+    setIsDirty(false);
+    setHeaderTouched(false);
+    toast.info(`Draft penerimaan ${po.poNumber} dihapus.`, 'Draft Dihapus');
+  };
 
   // Supplier yang benar-benar mengirim bahan: biaya tambahan hanya bisa ditagihkan ke salah satunya
   const receivedSuppliers = [
@@ -194,10 +462,12 @@ export const PoReceivingWeighingModal: React.FC<PoReceivingWeighingModalProps> =
   const costSupplierOf = (c: ExtraCost) => (costSupplierOptions.length === 1 ? costSupplierOptions[0] : (c.supplierName || '').trim());
 
   const updateItem = (index: number, patch: (it: WeighedPoItemInput) => Partial<WeighedPoItemInput>) => {
+    markDirty();
     setItems(prev => prev.map((it, i) => (i === index ? { ...it, ...patch(it) } : it)));
   };
 
   const handleAddExtraItem = () => {
+    markDirty();
     const poiId = `${EXTRA_PREFIX}${Date.now()}`;
     setItems(prev => [
       ...prev,
@@ -215,9 +485,11 @@ export const PoReceivingWeighingModal: React.FC<PoReceivingWeighingModalProps> =
   };
 
   const handleRemoveExtraItem = (index: number) => {
+    markDirty();
     const poiId = items[index].poiId;
     setItems(prev => prev.filter((_, i) => i !== index));
     setSupplierByPoiId(({ [poiId]: _removed, ...rest }) => rest);
+    setPackByPoiId(({ [poiId]: _removedPack, ...rest }) => rest);
   };
 
   const handleQtyChange = (index: number, raw: string) => {
@@ -230,15 +502,18 @@ export const PoReceivingWeighingModal: React.FC<PoReceivingWeighingModalProps> =
 
   // Satuan hitung (Pcs, Botol, ...) tidak bisa pecahan: bulatkan saat keluar dari kolom
   const handleQtyBlur = (index: number) => {
+    const it = items[index];
+    if (!it) return;
     setQtyDrafts(prev => {
+      if (!(it.poiId in prev)) return prev;
       const next = { ...prev };
-      delete next[items[index].poiId];
+      delete next[it.poiId];
       return next;
     });
-    updateItem(index, it => {
-      const qty = isCountableUnit(it.unit) ? normalizeQtyForUnit(it.actualQty, it.unit) : it.actualQty;
-      return { actualQty: qty, subtotal: Math.round(qty * it.unitPrice) };
-    });
+    const qty = isCountableUnit(it.unit) ? normalizeQtyForUnit(it.actualQty, it.unit) : it.actualQty;
+    if (qty !== it.actualQty) {
+      updateItem(index, row => ({ actualQty: qty, subtotal: Math.round(qty * row.unitPrice) }));
+    }
   };
 
   const handlePriceChange = (index: number, val: number) => {
@@ -254,6 +529,7 @@ export const PoReceivingWeighingModal: React.FC<PoReceivingWeighingModalProps> =
   };
 
   const handlePackChange = (index: number, patch: Partial<{ price: string; size: string }>) => {
+    markDirty();
     const poiId = items[index].poiId;
     const current = packByPoiId[poiId];
     const next = { price: current?.price ?? '', size: current?.size ?? '', ...patch };
@@ -268,6 +544,7 @@ export const PoReceivingWeighingModal: React.FC<PoReceivingWeighingModalProps> =
   };
 
   const handleCopyTargetToActual = () => {
+    markDirty();
     // Bahan di luar PO tidak punya jumlah pesanan, jadi angkanya dibiarkan
     const updated = items.map(it =>
       isExtraItem(it) ? it : { ...it, actualQty: it.targetQty, subtotal: Math.round(it.targetQty * it.unitPrice) }
@@ -454,6 +731,8 @@ export const PoReceivingWeighingModal: React.FC<PoReceivingWeighingModalProps> =
       } else {
         toast.success(`Penerimaan PO ${received[0].poNumber} berhasil disimpan ke sistem!`, 'Penerimaan Berhasil');
       }
+      submittedRef.current = true;
+      warehouseDb.deletePoReceivingDraft(po.id, currentUser);
       onSuccess(received[received.length - 1]);
       onClose();
     } catch (err: any) {
@@ -483,6 +762,11 @@ export const PoReceivingWeighingModal: React.FC<PoReceivingWeighingModalProps> =
           >
             {isAlreadyReceived ? 'Sudah diterima' : 'Menunggu kedatangan'}
           </span>
+          {!isAlreadyReceived && draftMeta && (
+            <span className="px-1.5 py-0.5 rounded-md bg-sky-50 border border-sky-200 text-sky-800 text-[11px] font-medium">
+              Draft tersimpan
+            </span>
+          )}
         </>
       }
       description={
@@ -492,8 +776,8 @@ export const PoReceivingWeighingModal: React.FC<PoReceivingWeighingModalProps> =
           {menuName && <> · Menu: {menuName}</>}
         </>
       }
-      // Dialog tidak ditutup saat sedang menyimpan
-      onClose={() => !isSubmitting && onClose()}
+      // Dialog tidak ditutup saat sedang menyimpan; menutup saat sudah ada isian otomatis menyimpan draft
+      onClose={() => handleCloseModal(false)}
       onSubmit={handleSubmit}
       footer={
         <>
@@ -511,9 +795,15 @@ export const PoReceivingWeighingModal: React.FC<PoReceivingWeighingModalProps> =
             )}
             <span className="text-slate-600"> · {calculations.weighedCount} dari {items.length} bahan ditimbang</span>
           </div>
-          <button type="button" onClick={onClose} disabled={isSubmitting} className={`${BTN_SECONDARY} ${BTN_GHOST}`}>
-            Batal
-          </button>
+          {!isAlreadyReceived && (hasMeaningfulData || draftMeta) ? (
+            <button type="button" onClick={() => handleCloseModal(true)} disabled={isSubmitting} className={BTN_SECONDARY}>
+              Simpan draft & tutup
+            </button>
+          ) : (
+            <button type="button" onClick={() => handleCloseModal(false)} disabled={isSubmitting} className={`${BTN_SECONDARY} ${BTN_GHOST}`}>
+              Tutup
+            </button>
+          )}
           <button type="submit" disabled={isSubmitting || isAlreadyReceived} className={BTN_PRIMARY}>
             {isSubmitting ? 'Menyimpan…' : 'Simpan penerimaan'}
           </button>
@@ -531,6 +821,29 @@ export const PoReceivingWeighingModal: React.FC<PoReceivingWeighingModalProps> =
           <p className="px-3 py-2 rounded-lg bg-sky-50 border border-sky-200 text-sky-800">
             PO ini sudah diterima dan stoknya sudah masuk. Data hanya bisa dilihat.
           </p>
+        )}
+
+        {!isAlreadyReceived && (draftMeta || hasMeaningfulData) && (
+          <div className="px-3 py-2 rounded-lg bg-sky-50 border border-sky-200 text-sky-900 flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs">
+              {draftMeta ? (
+                <>
+                  Draft tersimpan{formatSavedTime(draftMeta.savedAt) ? ` pukul ${formatSavedTime(draftMeta.savedAt)}` : ''}
+                  {draftMeta.savedBy ? ` oleh ${draftMeta.savedBy}` : ''}. Data tetap tersimpan saat dialog ditutup sebelum Simpan penerimaan.
+                </>
+              ) : (
+                'Perubahan otomatis disimpan sebagai draft saat dialog ditutup sebelum Simpan penerimaan.'
+              )}
+            </p>
+            <button
+              type="button"
+              onClick={handleDiscardDraft}
+              disabled={isSubmitting}
+              className="inline-flex items-center justify-center px-2.5 min-h-[44px] sm:min-h-[28px] rounded-lg border border-sky-300 bg-white hover:bg-rose-50 hover:border-rose-300 hover:text-rose-800 text-xs font-medium text-sky-900 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 shrink-0"
+            >
+              Hapus draft
+            </button>
+          </div>
         )}
 
         <fieldset disabled={isAlreadyReceived || isSubmitting} className="space-y-5 min-w-0">
@@ -551,7 +864,10 @@ export const PoReceivingWeighingModal: React.FC<PoReceivingWeighingModalProps> =
                   type="date"
                   required
                   value={receiveDate}
-                  onChange={e => setReceiveDate(e.target.value)}
+                  onChange={e => {
+                    markDirty(true);
+                    setReceiveDate(e.target.value);
+                  }}
                   className={`${FIELD_INPUT} ${isDateDifferentFromPo ? 'border-amber-400' : ''}`}
                 />
                 {isDateDifferentFromPo && (
@@ -559,7 +875,10 @@ export const PoReceivingWeighingModal: React.FC<PoReceivingWeighingModalProps> =
                     Jadwal PO: {formatShortDate(poScheduleDate)} ·{' '}
                     <button
                       type="button"
-                      onClick={() => setReceiveDate(poScheduleDate)}
+                      onClick={() => {
+                        markDirty(true);
+                        setReceiveDate(poScheduleDate);
+                      }}
                       className="font-semibold underline hover:text-amber-950 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 rounded"
                     >
                       Samakan
@@ -569,7 +888,16 @@ export const PoReceivingWeighingModal: React.FC<PoReceivingWeighingModalProps> =
               </div>
               <div>
                 <label htmlFor="rcv-time" className={FIELD_LABEL}>Jam tiba</label>
-                <input id="rcv-time" type="time" value={arrivalTime} onChange={e => setArrivalTime(e.target.value)} className={FIELD_INPUT} />
+                <input
+                  id="rcv-time"
+                  type="time"
+                  value={arrivalTime}
+                  onChange={e => {
+                    markDirty(true);
+                    setArrivalTime(e.target.value);
+                  }}
+                  className={FIELD_INPUT}
+                />
               </div>
               <div>
                 <label htmlFor="rcv-sj" className={FIELD_LABEL}>No. surat jalan supplier</label>
@@ -578,7 +906,10 @@ export const PoReceivingWeighingModal: React.FC<PoReceivingWeighingModalProps> =
                   type="text"
                   placeholder="Kosongkan bila tidak ada"
                   value={deliveryNoteNo}
-                  onChange={e => setDeliveryNoteNo(e.target.value)}
+                  onChange={e => {
+                    markDirty();
+                    setDeliveryNoteNo(e.target.value);
+                  }}
                   className={FIELD_INPUT}
                 />
               </div>
@@ -589,7 +920,10 @@ export const PoReceivingWeighingModal: React.FC<PoReceivingWeighingModalProps> =
                   type="text"
                   placeholder="Orang yang mengantar barang"
                   value={courierName}
-                  onChange={e => setCourierName(e.target.value)}
+                  onChange={e => {
+                    markDirty();
+                    setCourierName(e.target.value);
+                  }}
                   className={FIELD_INPUT}
                 />
               </div>
@@ -600,7 +934,10 @@ export const PoReceivingWeighingModal: React.FC<PoReceivingWeighingModalProps> =
                   type="text"
                   placeholder="Mis. ayam datang dingin 4°C, sayur dalam keranjang bersih"
                   value={generalNotes}
-                  onChange={e => setGeneralNotes(e.target.value)}
+                  onChange={e => {
+                    markDirty();
+                    setGeneralNotes(e.target.value);
+                  }}
                   className={FIELD_INPUT}
                 />
               </div>
@@ -703,7 +1040,10 @@ export const PoReceivingWeighingModal: React.FC<PoReceivingWeighingModalProps> =
                             type="text"
                             list="rcv-supplier-options"
                             value={supplier}
-                            onChange={e => setSupplierByPoiId(prev => ({ ...prev, [it.poiId]: e.target.value }))}
+                            onChange={e => {
+                              markDirty();
+                              setSupplierByPoiId(prev => ({ ...prev, [it.poiId]: e.target.value }));
+                            }}
                             placeholder="Pilih atau ketik"
                             data-grid-col={1}
                             aria-label={`Supplier ${label}`}
@@ -869,7 +1209,10 @@ export const PoReceivingWeighingModal: React.FC<PoReceivingWeighingModalProps> =
           <ExtraCostsEditor
             idPrefix="rcv"
             rows={extraCosts}
-            onChange={setExtraCosts}
+            onChange={next => {
+              markDirty();
+              setExtraCosts(next);
+            }}
             supplierOptions={costSupplierOptions}
             defaultSupplier={costSupplierOptions.length === 1 ? costSupplierOptions[0] : undefined}
           />
@@ -882,7 +1225,10 @@ export const PoReceivingWeighingModal: React.FC<PoReceivingWeighingModalProps> =
                 <input
                   type="checkbox"
                   checked={autoUpdateStock}
-                  onChange={e => setAutoUpdateStock(e.target.checked)}
+                  onChange={e => {
+                    markDirty(true);
+                    setAutoUpdateStock(e.target.checked);
+                  }}
                   className="w-4 h-4 rounded text-emerald-700 border-slate-300 focus-visible:ring-2 focus-visible:ring-emerald-600 cursor-pointer"
                 />
                 Tambahkan ke stok gudang
@@ -891,7 +1237,10 @@ export const PoReceivingWeighingModal: React.FC<PoReceivingWeighingModalProps> =
                 <input
                   type="checkbox"
                   checked={autoRecordExpense}
-                  onChange={e => setAutoRecordExpense(e.target.checked)}
+                  onChange={e => {
+                    markDirty(true);
+                    setAutoRecordExpense(e.target.checked);
+                  }}
                   className="w-4 h-4 rounded text-emerald-700 border-slate-300 focus-visible:ring-2 focus-visible:ring-emerald-600 cursor-pointer"
                 />
                 Catat ke laporan pengeluaran
