@@ -113,7 +113,7 @@ const FORM_TABS: { id: FormType; label: string; hint: string }[] = [
   { id: 'RECEIVING_FORM', label: 'BA Penerimaan', hint: 'Berita acara serah terima barang dari supplier.' },
   { id: 'OPNAME_SHEET', label: 'Lembar Opname', hint: 'Lembar hitung fisik stok per lokasi.' },
   { id: 'BIN_CARD', label: 'Kartu Stok', hint: 'Kartu gantung di rak untuk mencatat keluar-masuk satu barang.' },
-  { id: 'DRY_ISSUE_FORM', label: 'Pengambilan Gudang Kering', hint: 'Log harian bahan kering yang diambil dapur: jam, barang, qty, sisa yang kembali, dan paraf pengambil serta petugas gudang. Daftar nama barang tercetak di bawah.' },
+  { id: 'DRY_ISSUE_FORM', label: 'Pengambilan Gudang Kering', hint: 'Form pengambilan bahan dari gudang kering (multi-hari dengan kolom Tgl/Jam & Keperluan) plus halaman terpisah Daftar Barang Gudang Kering yang bisa dicentang ikut dicetak atau tidak.' },
   { id: 'WET_ISSUE_FORM', label: 'Pengambilan Gudang Basah', hint: 'Log harian bahan chiller dan freezer yang diambil dapur, dengan kolom kondisi bahan saat diambil dan paraf kedua pihak.' },
   { id: 'NONFOOD_ISSUE_FORM', label: 'Pengambilan Non-Food', hint: 'Log harian barang non-food yang diambil relawan dari gudang. Disalin ke Barang Keluar > Operasional.' },
   { id: 'WASTE_RECAP_FORM', label: 'Rekap Limbah', hint: 'Lembar timbang sisa makanan Senin-Jumat: 5 jenis limbah dan total per hari. Tanggal bisa tercetak otomatis atau diisi tangan.' },
@@ -662,6 +662,7 @@ export const ToolsPrintModule: React.FC<ToolsPrintModuleProps> = ({
   const [opnameLocation, setOpnameLocation] = useState<string>('ALL');
   const [selectedItemId, setSelectedItemId] = useState<string>(items[0]?.id || '');
   const [issueBlankDate, setIssueBlankDate] = useState(false);
+  const [dryIncludeItemList, setDryIncludeItemList] = useState(true);
 
   // Supplier Expense Note States
   const [expenseSupplierId, setExpenseSupplierId] = useState<string>(
@@ -1985,6 +1986,11 @@ export const ToolsPrintModule: React.FC<ToolsPrintModuleProps> = ({
           }
           .page-break {
             page-break-after: always;
+            break-after: page;
+          }
+          .page-break-before {
+            page-break-before: always;
+            break-before: page;
           }
           /* SOP: bagian dan baris tabel tidak terpotong di pergantian halaman */
           .sop-section tr, .sop-section li, .sop-avoid {
@@ -2157,7 +2163,7 @@ export const ToolsPrintModule: React.FC<ToolsPrintModuleProps> = ({
                 </div>
               )}
             </>
-          ) : activeForm !== 'EQUIPMENT_LABEL' && activeForm !== 'RACK_LABEL' && activeForm !== 'RACK_SIGN' && activeForm !== 'PHOTO_DOC' && activeForm !== 'PIC_HANDOVER' && activeForm !== 'EXPENSE_RECEIPT_BATCH' && activeForm !== 'SALARY_SLIP' && activeForm !== 'SUPPLIER_EXPENSE_NOTE' && activeForm !== 'ITEM_TAG_LABEL' && activeForm !== 'MEAL_BOX_LABEL' && activeForm !== 'NONFOOD_ISSUE_FORM' ? (
+          ) : activeForm !== 'EQUIPMENT_LABEL' && activeForm !== 'RACK_LABEL' && activeForm !== 'RACK_SIGN' && activeForm !== 'PHOTO_DOC' && activeForm !== 'PIC_HANDOVER' && activeForm !== 'EXPENSE_RECEIPT_BATCH' && activeForm !== 'SALARY_SLIP' && activeForm !== 'SUPPLIER_EXPENSE_NOTE' && activeForm !== 'ITEM_TAG_LABEL' && activeForm !== 'MEAL_BOX_LABEL' && activeForm !== 'NONFOOD_ISSUE_FORM' && activeForm !== 'DRY_ISSUE_FORM' ? (
             <div>
               <label htmlFor="print-date" className={LABEL_CLS}>{activeForm === 'SOP_STORAGE' || activeForm === 'DO_DONT_POSTER' ? 'Tanggal berlaku' : 'Tanggal dokumen'}</label>
               <input id="print-date" type="date" value={printDate} onChange={e => setPrintDate(e.target.value || localDateIso())} className={INPUT_CLS} />
@@ -2940,7 +2946,22 @@ export const ToolsPrintModule: React.FC<ToolsPrintModuleProps> = ({
             </div>
           )}
 
-          {(activeForm === 'DRY_ISSUE_FORM' || activeForm === 'WET_ISSUE_FORM') && (
+          {activeForm === 'DRY_ISSUE_FORM' && (
+            <label className="flex items-center gap-2 text-slate-800 min-h-[44px] sm:min-h-[34px] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={dryIncludeItemList}
+                onChange={e => setDryIncludeItemList(e.target.checked)}
+                className="w-4 h-4 accent-emerald-700 rounded cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+              />
+              <span>
+                Cetak halaman daftar barang gudang kering{' '}
+                <span className="font-mono text-slate-600">({foodItemsByWarehouse.dry.length} barang)</span>
+              </span>
+            </label>
+          )}
+
+          {activeForm === 'WET_ISSUE_FORM' && (
             <label className="flex items-center gap-2 text-slate-800 sm:pt-5 min-h-[44px] sm:min-h-0 cursor-pointer">
               <input type="checkbox" checked={issueBlankDate} onChange={e => setIssueBlankDate(e.target.checked)} className="w-4 h-4 accent-emerald-700" />
               Kosongkan tanggal (cetak banyak lembar sekaligus)
@@ -2959,8 +2980,8 @@ export const ToolsPrintModule: React.FC<ToolsPrintModuleProps> = ({
           activeForm === 'EQUIPMENT_LABEL' || activeForm === 'RACK_LABEL' || activeForm === 'RACK_SIGN' || activeForm === 'PHOTO_DOC' || activeForm === 'PIC_HANDOVER' || activeForm === 'EXPENSE_RECEIPT_BATCH' || activeForm === 'SALARY_SLIP' || activeForm === 'DAILY_PO_SHEET' || activeForm === 'ITEM_TAG_LABEL' || activeForm === 'MEAL_BOX_LABEL' || activeForm === 'DO_DONT_POSTER' ? 'p-4 sm:p-6' : 'p-5 sm:p-10'
         }`}
       >
-        {/* Kop dokumen, sama dengan Laporan Pengeluaran. Label dan plakat dicetak tanpa kop; SOP memasang kop di tiap lembarnya. */}
-        {activeForm !== 'EQUIPMENT_LABEL' && activeForm !== 'RACK_LABEL' && activeForm !== 'RACK_SIGN' && activeForm !== 'PHOTO_DOC' && activeForm !== 'PIC_HANDOVER' && activeForm !== 'EXPENSE_RECEIPT_BATCH' && activeForm !== 'SALARY_SLIP' && activeForm !== 'DAILY_PO_SHEET' && activeForm !== 'ITEM_TAG_LABEL' && activeForm !== 'MEAL_BOX_LABEL' && activeForm !== 'SOP_STORAGE' && activeForm !== 'DO_DONT_POSTER' && (
+        {/* Kop dokumen, sama dengan Laporan Pengeluaran. Label dan plakat dicetak tanpa kop; SOP dan Form Pengambilan Gudang Kering memasang kop di tiap lembarnya. */}
+        {activeForm !== 'EQUIPMENT_LABEL' && activeForm !== 'RACK_LABEL' && activeForm !== 'RACK_SIGN' && activeForm !== 'PHOTO_DOC' && activeForm !== 'PIC_HANDOVER' && activeForm !== 'EXPENSE_RECEIPT_BATCH' && activeForm !== 'SALARY_SLIP' && activeForm !== 'DAILY_PO_SHEET' && activeForm !== 'ITEM_TAG_LABEL' && activeForm !== 'MEAL_BOX_LABEL' && activeForm !== 'SOP_STORAGE' && activeForm !== 'DO_DONT_POSTER' && activeForm !== 'DRY_ISSUE_FORM' && (
           <div className="border-b-2 border-slate-900 pb-3 mb-5 flex items-start justify-between gap-4">
             <div className="flex items-center gap-3">
               <SppgLogo size="lg" variant="color" showText={false} />
@@ -3158,17 +3179,140 @@ export const ToolsPrintModule: React.FC<ToolsPrintModuleProps> = ({
           </div>
         )}
 
-        {/* Log pengambilan bahan dari gudang kering/basah: diisi tangan tiap kali dapur mengambil bahan */}
-        {(activeForm === 'DRY_ISSUE_FORM' || activeForm === 'WET_ISSUE_FORM') && (() => {
-          const wet = activeForm === 'WET_ISSUE_FORM';
-          const refItems = wet ? foodItemsByWarehouse.wet : foodItemsByWarehouse.dry;
+        {/* Form Pengambilan Barang Gudang Kering:
+            Halaman 1 (opsional, dicentang di pengaturan): Daftar Barang Gudang Kering dalam tabel alfabetis.
+            Halaman selanjutnya: Form log pengambilan multi-hari (tanpa Lembar ke, Tanggal header, dan Menu hari ini). */}
+        {activeForm === 'DRY_ISSUE_FORM' && (() => {
+          const dryItems = foodItemsByWarehouse.dry;
+          const shortDryLocation = (loc?: string) =>
+            (loc || '').replace(/^Gudang\s*Kering\s*[-–·:]\s*/i, '').trim() || '-';
+          const TH = 'border border-slate-300 p-1.5';
+          const columns: { label: React.ReactNode; cls: string }[] = [
+            { label: <>Tgl /<br />Jam</>, cls: 'text-center w-[72px]' },
+            { label: 'Nama barang', cls: 'text-left' },
+            { label: 'Qty', cls: 'text-right w-11' },
+            { label: 'Satuan', cls: 'text-center w-14' },
+            { label: 'Kembali', cls: 'text-right w-13' },
+            { label: 'Keperluan', cls: 'text-left w-24' },
+            { label: 'Pengambil', cls: 'text-left w-24' },
+            { label: <>Paraf<br />ambil</>, cls: 'text-center w-14' },
+            { label: <>Paraf<br />gudang</>, cls: 'text-center w-14' },
+          ];
+          const renderKop = () => (
+            <div className="border-b-2 border-slate-900 pb-3 mb-5 flex items-start justify-between gap-4">
+              <div className="flex items-center gap-3">
+                <SppgLogo size="lg" variant="color" showText={false} />
+                <KopText />
+              </div>
+              <div className="text-right text-[11px] text-slate-600 space-y-0.5 shrink-0">
+                <div>Dicetak: {formatLongDate(localDateIso())}</div>
+              </div>
+            </div>
+          );
+          return (
+            <div className="text-xs">
+              {/* Halaman terpisah: Daftar Barang Gudang Kering (hanya tampil & tercetak bila dicentang) */}
+              {dryIncludeItemList && (
+                <section className="space-y-4">
+                  {renderKop()}
+                  <DocTitle
+                    title="Daftar Barang Gudang Kering"
+                    subtitle={`${dryItems.length} barang aktif · Tulis nama barang dan satuan sesuai daftar ini`}
+                  />
+
+                  {dryItems.length === 0 ? (
+                    <p className="border border-slate-300 py-8 px-4 text-center text-slate-600">
+                      Belum ada barang gudang kering aktif di Master Barang.
+                    </p>
+                  ) : (
+                    <table className="w-full border-collapse border border-slate-300 table-print text-xs">
+                      <thead className="bg-slate-100 text-slate-800 font-semibold">
+                        <tr>
+                          <th className={`${TH} w-10 text-center`}>No</th>
+                          <th className={`${TH} text-left`}>Nama barang</th>
+                          <th className={`${TH} w-20 text-center`}>Satuan</th>
+                          <th className={`${TH} text-left w-56`}>Lokasi rak</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {dryItems.map((item, idx) => (
+                          <tr key={item.id} className="even:bg-slate-50/70 break-inside-avoid">
+                            <td className={`${TH} text-center font-mono tabular-nums text-slate-600`}>{idx + 1}</td>
+                            <td className={`${TH} font-medium text-slate-900`}>{item.name}</td>
+                            <td className={`${TH} text-center font-mono text-slate-800`}>{item.baseUnit}</td>
+                            <td className={`${TH} text-slate-700`}>{shortDryLocation(item.location)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </section>
+              )}
+
+              {/* Halaman selanjutnya: Form Pengambilan Barang Gudang Kering */}
+              <section className={`space-y-4 ${dryIncludeItemList ? 'page-break-before pt-8 mt-8 border-t border-slate-300 print:pt-0 print:mt-0 print:border-0' : ''}`}>
+                {renderKop()}
+                <DocTitle
+                  title="Form Pengambilan Barang Gudang Kering"
+                  subtitle="Catatan pengambilan bahan kering dari gudang ke dapur"
+                />
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1.5">
+                  <Field label="Periode" blank="................ s/d ................" />
+                  <Field label="Area" value="Gudang Kering (Palet & Rak 1 s/d 4)" />
+                  <Field label="PIC gudang" value={currentUser?.name || undefined} />
+                  <Field label="Aturan keluar" value="FIFO (masuk dulu, keluar dulu)" />
+                </div>
+
+                <table className="w-full border-collapse border border-slate-300 table-print">
+                  <thead className="bg-slate-100 text-slate-800 font-semibold leading-tight text-[11px]">
+                    <tr>
+                      <th className={`${TH} w-7 text-center`}>No</th>
+                      {columns.map((c, i) => (
+                        <th key={i} className={`${TH} ${c.cls}`}>{c.label}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {Array.from({ length: 18 }).map((_, idx) => (
+                      <tr key={idx} className="h-7">
+                        <td className={`${TH} text-center font-mono text-slate-500`}>{idx + 1}</td>
+                        {columns.map((__, c) => (
+                          <td key={c} className={TH}></td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+
+                <ul className="text-[10px] text-slate-700 leading-snug list-disc pl-4 space-y-0.5 break-inside-avoid">
+                  <li>Ambil barang yang <b>paling lama datang</b> lebih dulu (FIFO) dan cek <b>Palet Sisa Bahan</b> sebelum membuka kemasan baru.</li>
+                  <li>Tutup rapat kemasan yang sudah dibuka; isi kolom <b>Kembali</b> bila ada sisa yang dikembalikan ke gudang.</li>
+                  <li>Isi kolom <b>Keperluan</b> secara singkat (mis. masak pagi, bumbu, persiapan besok).</li>
+                  <li>Petugas gudang memaraf setiap baris setelah mencocokkan barang dan jumlahnya, lalu mencatatnya di aplikasi (Barang Keluar &gt; Bahan dapur) pada hari yang sama.</li>
+                </ul>
+
+                <DocSignatureToggle doc="pengambilan-gudang" />
+                <div className="grid grid-cols-3 gap-6 pt-1 break-inside-avoid">
+                  <SignBox role="Petugas gudang" name={currentUser?.name} />
+                  <SignBox role="Koordinator dapur" />
+                  <SignBox role="Mengetahui (Kepala SPPG Malang Tumpang Jeru)" name={headOfficeName || undefined} officer="KEPALA_SPPG" doc="pengambilan-gudang" />
+                </div>
+              </section>
+            </div>
+          );
+        })()}
+
+        {/* Log pengambilan bahan dari gudang basah: diisi tangan tiap kali dapur mengambil bahan */}
+        {activeForm === 'WET_ISSUE_FORM' && (() => {
+          const refItems = foodItemsByWarehouse.wet;
           const TH = 'border border-slate-300 p-1.5';
           const columns: { label: React.ReactNode; cls: string }[] = [
             { label: 'Jam', cls: 'text-center w-12' },
-            { label: wet ? 'Nama bahan' : 'Nama barang', cls: 'text-left' },
+            { label: 'Nama bahan', cls: 'text-left' },
             { label: 'Qty', cls: 'text-right w-12' },
             { label: 'Satuan', cls: 'text-center w-14' },
-            ...(wet ? [{ label: <>Kondisi<br />(B/R)</>, cls: 'text-center w-14' }] : []),
+            { label: <>Kondisi<br />(B/R)</>, cls: 'text-center w-14' },
             { label: 'Kembali', cls: 'text-right w-14' },
             { label: 'Nama pengambil', cls: 'text-left w-28' },
             { label: <>Paraf<br />pengambil</>, cls: 'text-center w-16' },
@@ -3177,8 +3321,8 @@ export const ToolsPrintModule: React.FC<ToolsPrintModuleProps> = ({
           return (
             <div className="space-y-5 text-xs">
               <DocTitle
-                title={wet ? 'Form Pengambilan Bahan Gudang Basah' : 'Form Pengambilan Barang Gudang Kering'}
-                subtitle={wet ? 'Bahan chiller dan freezer yang diambil dapur' : 'Bahan kering yang diambil dapur dari gudang'}
+                title="Form Pengambilan Bahan Gudang Basah"
+                subtitle="Bahan chiller dan freezer yang diambil dapur"
               />
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1.5">
@@ -3211,18 +3355,9 @@ export const ToolsPrintModule: React.FC<ToolsPrintModuleProps> = ({
               </table>
 
               <ul className="text-[10px] text-slate-700 leading-snug list-disc pl-4 space-y-0.5 break-inside-avoid">
-                {wet ? (
-                  <>
-                    <li>Ambil bahan yang <b>kedaluwarsanya paling dekat</b> lebih dulu (FEFO). Tutup lagi pintu chiller atau freezer segera setelah mengambil.</li>
-                    <li>Kondisi: tulis <b>B</b> bila baik, <b>R</b> bila berbau, berlendir, berubah warna, atau kemasan rusak. Bahan R jangan dipakai; serahkan ke petugas gudang.</li>
-                    <li>Kolom Kembali diisi bila ada sisa bahan yang dikembalikan ke chiller atau freezer.</li>
-                  </>
-                ) : (
-                  <>
-                    <li>Ambil barang yang <b>paling lama datang</b> lebih dulu (FIFO). Cek Palet Sisa Bahan sebelum membuka kemasan baru.</li>
-                    <li>Kolom Kembali diisi bila ada sisa yang dikembalikan ke gudang.</li>
-                  </>
-                )}
+                <li>Ambil bahan yang <b>kedaluwarsanya paling dekat</b> lebih dulu (FEFO). Tutup lagi pintu chiller atau freezer segera setelah mengambil.</li>
+                <li>Kondisi: tulis <b>B</b> bila baik, <b>R</b> bila berbau, berlendir, berubah warna, atau kemasan rusak. Bahan R jangan dipakai; serahkan ke petugas gudang.</li>
+                <li>Kolom Kembali diisi bila ada sisa bahan yang dikembalikan ke chiller atau freezer.</li>
                 <li>Petugas gudang memaraf setiap baris setelah mencocokkan barang dan jumlahnya, lalu mencatatnya di aplikasi (Barang Keluar) pada hari yang sama.</li>
               </ul>
 
@@ -3235,11 +3370,11 @@ export const ToolsPrintModule: React.FC<ToolsPrintModuleProps> = ({
 
               {refItems.length > 0 && (
                 <div className="break-inside-avoid">
-                  <p className="font-semibold text-slate-800 mb-1.5">{wet ? 'Nama bahan di gudang basah' : 'Nama barang di gudang kering'} (tulis sesuai daftar ini)</p>
+                  <p className="font-semibold text-slate-800 mb-1.5">Nama bahan di gudang basah (tulis sesuai daftar ini)</p>
                   <ul className="columns-2 sm:columns-3 print:columns-3 gap-6 text-[10px] text-slate-700 leading-relaxed">
                     {refItems.map(item => (
                       <li key={item.id} className="break-inside-avoid">
-                        {item.name} <span className="text-slate-500">({wet && item.location ? `${item.baseUnit}, ${item.location}` : item.baseUnit})</span>
+                        {item.name} <span className="text-slate-500">({item.location ? `${item.baseUnit}, ${item.location}` : item.baseUnit})</span>
                       </li>
                     ))}
                   </ul>
