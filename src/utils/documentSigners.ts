@@ -59,7 +59,8 @@ export type SignatureDoc =
   | 'rekap-limbah'
   | 'log-limbah'
   | 'sop-gudang'
-  | 'laporan-penerimaan-po';
+  | 'laporan-penerimaan-po'
+  | 'laporan-barang-keluar';
 
 export const docSignatureOn = (doc: SignatureDoc): boolean =>
   warehouseDb.getAppSetting<Partial<Record<SignatureDoc, boolean>>>(SETTING_DOC_SIGNATURES, {})[doc] ?? true;

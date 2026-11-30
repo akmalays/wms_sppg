@@ -3,10 +3,11 @@ import { useAuth } from '../context/AuthContext';
 import { warehouseDb } from '../db/storage';
 import { DailyFlowRecord } from '../types/warehouse';
 import { OperationalIssuePanel } from './OperationalIssuePanel';
+import { OutgoingReportModal } from './OutgoingReportModal';
 import { ScanButton } from './common/QrScannerDialog';
 import { ScanTarget } from '../utils/scanCode';
 import { localDateIso } from '../utils/localDate';
-import { CheckCircle2, AlertTriangle, Search, X } from 'lucide-react';
+import { CheckCircle2, AlertTriangle, Search, X, Printer } from 'lucide-react';
 import { FIELD_INPUT, FIELD_LABEL, BTN_PRIMARY, BTN_SECONDARY, BTN_GHOST } from './common/FormDialog';
 
 type Scope = 'ALL' | 'FOOD_DAILY_FLOW' | 'FOOD_CARRYING_STOCK';
@@ -91,6 +92,7 @@ export const DailyFlowModule: React.FC<DailyFlowModuleProps> = ({ openPaperFormR
   const [query, setQuery] = useState('');
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isReportOpen, setIsReportOpen] = useState(false);
   // Isian modal: total pemakaian hari ini per barang (string agar kolom bisa kosong).
   const [inputs, setInputs] = useState<Record<string, string>>({});
   const [menuFilled, setMenuFilled] = useState(0);
@@ -326,6 +328,15 @@ export const DailyFlowModule: React.FC<DailyFlowModuleProps> = ({ openPaperFormR
               className={`${FIELD_INPUT} sm:w-40`}
             />
           </div>
+          <button
+            type="button"
+            onClick={() => setIsReportOpen(true)}
+            className={BTN_SECONDARY}
+            title="Cetak laporan PDF barang keluar bahan dapur dan operasional per rentang tanggal"
+          >
+            <Printer className="w-4 h-4 text-slate-600" />
+            Laporan / PDF
+          </button>
           {section === 'DAPUR' && can('RECORD_CONSUMPTION') && (
             <button type="button" onClick={openModal} disabled={!isToday || rows.length === 0} className={BTN_PRIMARY}>
               Catat pemakaian hari ini
@@ -653,6 +664,14 @@ export const DailyFlowModule: React.FC<DailyFlowModuleProps> = ({ openPaperFormR
       )}
       </>
       )}
+
+      <OutgoingReportModal
+        isOpen={isReportOpen}
+        onClose={() => setIsReportOpen(false)}
+        currentUser={currentUser}
+        initialSection="ALL"
+        initialDate={selectedDate}
+      />
     </div>
   );
 };
