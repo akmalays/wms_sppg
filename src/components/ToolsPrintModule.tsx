@@ -3250,7 +3250,7 @@ export const ToolsPrintModule: React.FC<ToolsPrintModuleProps> = ({
               )}
 
               {/* Halaman selanjutnya: Form Pengambilan Barang Gudang Kering */}
-              <section className={`space-y-4 ${dryIncludeItemList ? 'page-break-before pt-8 mt-8 border-t border-slate-300 print:pt-0 print:mt-0 print:border-0' : ''}`}>
+              <section className={`space-y-3 ${dryIncludeItemList ? 'page-break-before pt-8 mt-8 border-t border-slate-300 print:pt-0 print:mt-0 print:border-0' : ''}`}>
                 {renderKop()}
                 <DocTitle
                   title="Form Pengambilan Barang Gudang Kering"
@@ -3274,7 +3274,7 @@ export const ToolsPrintModule: React.FC<ToolsPrintModuleProps> = ({
                     </tr>
                   </thead>
                   <tbody>
-                    {Array.from({ length: 18 }).map((_, idx) => (
+                    {Array.from({ length: 23 }).map((_, idx) => (
                       <tr key={idx} className="h-7">
                         <td className={`${TH} text-center font-mono text-slate-500`}>{idx + 1}</td>
                         {columns.map((__, c) => (
@@ -3284,13 +3284,6 @@ export const ToolsPrintModule: React.FC<ToolsPrintModuleProps> = ({
                     ))}
                   </tbody>
                 </table>
-
-                <ul className="text-[10px] text-slate-700 leading-snug list-disc pl-4 space-y-0.5 break-inside-avoid">
-                  <li>Ambil barang yang <b>paling lama datang</b> lebih dulu (FIFO) dan cek <b>Palet Sisa Bahan</b> sebelum membuka kemasan baru.</li>
-                  <li>Tutup rapat kemasan yang sudah dibuka; isi kolom <b>Kembali</b> bila ada sisa yang dikembalikan ke gudang.</li>
-                  <li>Isi kolom <b>Keperluan</b> secara singkat (mis. masak pagi, bumbu, persiapan besok).</li>
-                  <li>Petugas gudang memaraf setiap baris setelah mencocokkan barang dan jumlahnya, lalu mencatatnya di aplikasi (Barang Keluar &gt; Bahan dapur) pada hari yang sama.</li>
-                </ul>
 
                 <DocSignatureToggle doc="pengambilan-gudang" />
                 <div className="grid grid-cols-3 gap-6 pt-1 break-inside-avoid">
