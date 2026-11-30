@@ -367,6 +367,12 @@ export interface MenuPosterMenu {
   photoUrl: string | null;
   /** Foto asli sebelum background dihapus; terisi berarti photoUrl adalah potongan tanpa background. */
   photoOriginalUrl: string | null;
+  /** True bila foto sudah tanpa background (termasuk unggahan gambar transparan langsung tanpa diproses). */
+  photoIsCutout?: boolean;
+  /** Skala ukuran foto nampan di poster (1 = 100%). */
+  photoScale?: number;
+  /** Kemiringan tambahan foto nampan dalam derajat (0 = bawaan template). */
+  photoRotation?: number;
   largePortion: MenuPosterNutrition;
   smallPortion: MenuPosterNutrition;
   /** Letak nama di poster (koordinat poster); null = letak bawaan desain. */

@@ -2,7 +2,7 @@ import React, {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {warehouseDb} from "../db/storage";
 import {MenuOrder, type MenuPosterMenu} from "../types/warehouse";
 import {compressImageToWebP} from "../utils/imageCompressor";
-import {cutoutTrayPhoto, preloadBgRemoval} from "../utils/trayCutout";
+import {cutoutTrayPhoto, preloadBgRemoval, trimTransparentMargins} from "../utils/trayCutout";
 import {publishPosterNutrition, publishTrays, uploadPosterPhoto, type NutritionPublish, type TrayPublish} from "../utils/menuTrayPublish";
 import {fetchWebsiteConfigFromCloud, getWebsiteConfig, WEBSITE_CONFIG_UPDATED_EVENT} from "../db/websiteConfigStorage";
 import {LabelPlacementOverlay} from "./print/LabelPlacementOverlay";
@@ -35,14 +35,38 @@ interface MenuCardData {
   photo: string | null;
   /** Foto asli sebelum background dihapus; terisi berarti `photo` adalah potongan nampan bertransparansi. */
   photoOriginal?: string | null;
+  /** True bila foto sudah tanpa background (termasuk gambar transparan yang diunggah langsung tanpa diproses). */
+  photoIsCutout?: boolean;
+  /** Skala ukuran foto nampan di poster (1 = 100%). */
+  photoScale?: number;
+  /** Kemiringan tambahan foto nampan dalam derajat (0 = bawaan template). */
+  photoRotation?: number;
   largePortion: NutritionValues;
   smallPortion: NutritionValues;
   /** Letak nama hidangan yang digeser di pratinjau (desain Hijau); null = letak bawaan desain. */
   labelPlacements?: LabelPlacement[] | null;
 }
 
+const isCutoutPhoto = (m?: Pick<MenuCardData, "photo" | "photoOriginal" | "photoIsCutout"> | null) =>
+  Boolean(m?.photo && (m.photoIsCutout || m.photoOriginal));
+
+const wrapRotation = (deg: number): number => {
+  let r = (((deg + 180) % 360) + 360) % 360 - 180;
+  if (r === -180 && deg > 0) r = 180;
+  return Math.round(r);
+};
+
 const EMPTY_NUTRITION: NutritionValues = {energy: "", protein: "", fat: "", carb: "", fiber: ""};
-const emptyMenu = (): MenuCardData => ({items: [], photo: null, largePortion: {...EMPTY_NUTRITION}, smallPortion: {...EMPTY_NUTRITION}});
+const emptyMenu = (): MenuCardData => ({
+  items: [],
+  photo: null,
+  photoOriginal: null,
+  photoIsCutout: false,
+  photoScale: 1,
+  photoRotation: 0,
+  largePortion: {...EMPTY_NUTRITION},
+  smallPortion: {...EMPTY_NUTRITION},
+});
 
 /** Isi poster tersimpan (Order Menu) ke kartu menu di layar. */
 const posterMenuToCard = (m: MenuPosterMenu | undefined): MenuCardData =>
@@ -51,6 +75,9 @@ const posterMenuToCard = (m: MenuPosterMenu | undefined): MenuCardData =>
         items: m.items ?? [],
         photo: m.photoUrl,
         photoOriginal: m.photoOriginalUrl,
+        photoIsCutout: m.photoIsCutout ?? Boolean(m.photoOriginalUrl),
+        photoScale: typeof m.photoScale === "number" && Number.isFinite(m.photoScale) ? m.photoScale : 1,
+        photoRotation: typeof m.photoRotation === "number" && Number.isFinite(m.photoRotation) ? m.photoRotation : 0,
         largePortion: {...EMPTY_NUTRITION, ...m.largePortion},
         smallPortion: {...EMPTY_NUTRITION, ...m.smallPortion},
         labelPlacements: m.labelPlacements,
@@ -256,6 +283,12 @@ const splitDishes = (text?: string) =>
 // ---------------------------------------------------------------------------------------------
 interface NoteBox {x: number; y: number; rot: number; w: number; h: number; maxPx: number; minPx: number}
 interface TrayBox {cx: number; cy: number; w: number; h: number; rot: number}
+interface TrayCoverBox extends TrayBox {
+  /** Radius blur tepi (0 untuk latar putih polos agar tidak melebar mengenai kertas catatan atau kotak tanggal). */
+  blur?: number;
+  /** Batas atas area penutup dalam piksel template (menjaga kotak tanggal di atasnya tetap utuh). */
+  clipMinY?: number;
+}
 interface NutritionColumn {x: number; y: number; px: number; gap: number}
 
 type PosterMode = "SINGLE" | "DOUBLE";
@@ -289,6 +322,8 @@ interface ImagePosterTemplate extends PosterBase {
   date: {x: number; y: number; px: number; color?: string};
   notes: NoteBox[]; // per menu
   trays: TrayBox[]; // per menu
+  /** Area penutup nampan contoh & bayangannya pada template gambar agar bersih saat foto diperkecil/diputar. */
+  trayCovers?: TrayCoverBox[];
   nutrition: {large: NutritionColumn; small: NutritionColumn}[]; // per menu
 }
 
@@ -304,6 +339,8 @@ const POSTER_TEMPLATES: PosterTemplate[] = [
     date: {x: 793, y: 618, px: 58},
     notes: [{x: 165, y: 905, rot: -15, w: 445, h: 370, maxPx: 42, minPx: 22}],
     trays: [{cx: 1034, cy: 1095, w: 540, h: 655, rot: 16}],
+    // Latar putih polos: blur 0 dan dipotong di bawah kotak tanggal (y >= 680) agar kotak tanggal & tepi kertas catatan tetap utuh.
+    trayCovers: [{cx: 1038, cy: 1094, w: 566, h: 756, rot: 16.7, blur: 0, clipMinY: 680}],
     nutrition: [{large: {x: 360, y: 1785, px: 37, gap: 58}, small: {x: 830, y: 1785, px: 37, gap: 58}}],
   },
   {
@@ -321,6 +358,10 @@ const POSTER_TEMPLATES: PosterTemplate[] = [
     trays: [
       {cx: 680, cy: 785, w: 380, h: 460, rot: 23},
       {cx: 1815, cy: 826, w: 380, h: 460, rot: 21},
+    ],
+    trayCovers: [
+      {cx: 682, cy: 782, w: 392, h: 504, rot: 22.5, blur: 4},
+      {cx: 1804, cy: 834, w: 412, h: 514, rot: 21.5, blur: 4},
     ],
     nutrition: [
       {large: {x: 372, y: 1276, px: 30, gap: 44}, small: {x: 804, y: 1276, px: 30, gap: 44}},
@@ -430,18 +471,27 @@ function drawNote(ctx: CanvasRenderingContext2D, box: NoteBox, rawItems: string[
   ctx.restore();
 }
 
-function drawTrayPhoto(ctx: CanvasRenderingContext2D, box: TrayBox, img: HTMLImageElement) {
+interface TrayPhotoTransform {
+  scale?: number;
+  rotation?: number;
+}
+
+function drawTrayPhoto(ctx: CanvasRenderingContext2D, box: TrayBox, img: HTMLImageElement, transform?: TrayPhotoTransform) {
+  const userScale = transform?.scale ?? 1;
+  const userRot = transform?.rotation ?? 0;
+  const w = box.w * userScale;
+  const h = box.h * userScale;
   ctx.save();
   ctx.translate(box.cx, box.cy);
-  ctx.rotate((box.rot * Math.PI) / 180);
+  ctx.rotate(((box.rot + userRot) * Math.PI) / 180);
   ctx.beginPath();
-  ctx.roundRect(-box.w / 2, -box.h / 2, box.w, box.h, 28);
+  ctx.roundRect(-w / 2, -h / 2, w, h, 28);
   ctx.fillStyle = "#cbd5e1";
   ctx.fill();
   ctx.save();
   ctx.clip();
   // Isi penuh kotak nampan, sisi yang berlebih dipotong
-  const scale = Math.max(box.w / img.naturalWidth, box.h / img.naturalHeight);
+  const scale = Math.max(w / img.naturalWidth, h / img.naturalHeight);
   const dw = img.naturalWidth * scale;
   const dh = img.naturalHeight * scale;
   ctx.drawImage(img, -dw / 2, -dh / 2, dw, dh);
@@ -479,20 +529,53 @@ function sampleBackdrop(ctx: CanvasRenderingContext2D, box: TrayBox, scale: numb
   return `rgb(${median(rs)}, ${median(gs)}, ${median(bs)})`;
 }
 
-// Potongan nampan tanpa background: nampan contoh ditutup warna latar, lalu nampan baru digambar utuh dengan bayangan seperti contoh di template.
-function drawTrayCutout(ctx: CanvasRenderingContext2D, box: TrayBox, img: HTMLImageElement, backdrop: string | null) {
+// Tutup seluruh nampan contoh beserta bayangan bawaannya di template gambar agar tidak tersisa pinggiran
+// saat foto nampan diperkecil atau diputar, tanpa mengenai kotak tanggal maupun tepi kertas catatan.
+function eraseSampleTray(
+  ctx: CanvasRenderingContext2D,
+  cover: TrayCoverBox,
+  backdrop: string,
+  layoutSize: {width: number; height: number},
+  scale = 1
+) {
+  const rawBlur = cover.blur ?? 4;
+  const blurPx = rawBlur > 0 ? Math.max(1, Math.round(rawBlur * scale)) : 0;
+  ctx.save();
+  if (cover.clipMinY !== undefined) {
+    ctx.beginPath();
+    ctx.rect(0, cover.clipMinY, layoutSize.width, layoutSize.height - cover.clipMinY);
+    ctx.clip();
+  }
+  ctx.translate(cover.cx, cover.cy);
+  ctx.rotate((cover.rot * Math.PI) / 180);
+  ctx.fillStyle = backdrop;
+  if (blurPx > 0) {
+    ctx.save();
+    ctx.filter = `blur(${blurPx}px)`;
+    ctx.beginPath();
+    ctx.roundRect(-cover.w / 2, -cover.h / 2, cover.w, cover.h, 40);
+    ctx.fill();
+    ctx.restore();
+    const inset = Math.min(rawBlur, 5);
+    ctx.beginPath();
+    ctx.roundRect(-cover.w / 2 + inset, -cover.h / 2 + inset, cover.w - inset * 2, cover.h - inset * 2, Math.max(12, 40 - inset));
+    ctx.fill();
+  } else {
+    ctx.beginPath();
+    ctx.roundRect(-cover.w / 2, -cover.h / 2, cover.w, cover.h, 46);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+// Potongan nampan tanpa background: digambar utuh mengikuti skala dan kemiringan yang diatur petugas.
+function drawTrayCutout(ctx: CanvasRenderingContext2D, box: TrayBox, img: HTMLImageElement, transform?: TrayPhotoTransform) {
+  const userScale = transform?.scale ?? 1;
+  const userRot = transform?.rotation ?? 0;
   ctx.save();
   ctx.translate(box.cx, box.cy);
-  ctx.rotate((box.rot * Math.PI) / 180);
-  ctx.save();
-  if (!backdrop) ctx.globalAlpha = 0;
-  ctx.filter = "blur(14px)";
-  ctx.fillStyle = backdrop ?? "transparent";
-  ctx.beginPath();
-  ctx.roundRect(-box.w / 2 - 12, -box.h / 2 - 12, box.w + 24, box.h + 24, 40);
-  ctx.fill();
-  ctx.restore();
-  const scale = Math.min(box.w / img.naturalWidth, box.h / img.naturalHeight);
+  ctx.rotate(((box.rot + userRot) * Math.PI) / 180);
+  const scale = Math.min(box.w / img.naturalWidth, box.h / img.naturalHeight) * userScale;
   const dw = img.naturalWidth * scale;
   const dh = img.naturalHeight * scale;
   ctx.shadowColor = "rgba(15, 23, 42, 0.28)";
@@ -617,8 +700,13 @@ async function drawPoster(canvas: HTMLCanvasElement, layout: PosterTemplate, dat
     const menu = menus[i];
     if (!menu) return;
     const photo = photos[i] as HTMLImageElement | null | undefined;
-    if (photo && menu.photoOriginal) drawTrayCutout(ctx, layout.trays[i], photo, sampleBackdrop(ctx, layout.trays[i], scale));
-    else if (photo) drawTrayPhoto(ctx, layout.trays[i], photo);
+    const transform = {scale: menu.photoScale ?? 1, rotation: menu.photoRotation ?? 0};
+    if (photo) {
+      const cover = layout.trayCovers?.[i] ?? layout.trays[i];
+      eraseSampleTray(ctx, cover, sampleBackdrop(ctx, cover, scale), {width: layout.width, height: layout.height}, scale);
+      if (isCutoutPhoto(menu)) drawTrayCutout(ctx, layout.trays[i], photo, transform);
+      else drawTrayPhoto(ctx, layout.trays[i], photo, transform);
+    }
     drawNote(ctx, box, menu.items);
     drawNutrition(ctx, layout.nutrition[i].large, menu.largePortion);
     drawNutrition(ctx, layout.nutrition[i].small, menu.smallPortion);
@@ -646,8 +734,9 @@ async function drawCanvasPoster(canvas: HTMLCanvasElement, layout: DrawnPosterTe
     labelPlacements: menu.labelPlacements ?? undefined,
     drawTray: (box: PosterTrayBox, placeholder) => {
       const photo = photos[i];
-      if (photo && menu.photoOriginal) drawTrayCutout(ctx, box, photo, null);
-      else if (photo) drawTrayPhoto(ctx, box, photo);
+      const transform = {scale: menu.photoScale ?? 1, rotation: menu.photoRotation ?? 0};
+      if (photo && isCutoutPhoto(menu)) drawTrayCutout(ctx, box, photo, transform);
+      else if (photo) drawTrayPhoto(ctx, box, photo, transform);
       else drawTrayPlaceholder(ctx, box, placeholder);
     },
   }));
@@ -729,6 +818,7 @@ export const MenuPrintModule: React.FC<MenuPrintModuleProps> = ({onNavigate}) =>
   const [menus, setMenus] = useState<MenuCardData[]>(() => [emptyMenu(), emptyMenu()]);
   const [activeMenu, setActiveMenu] = useState(0);
   const [uploadingIndex, setUploadingIndex] = useState<number | null>(null);
+  const [uploadingDirect, setUploadingDirect] = useState(false);
   const [cutoutIndex, setCutoutIndex] = useState<number | null>(null);
   const [cutoutStatus, setCutoutStatus] = useState("");
   const [downloading, setDownloading] = useState<"jpg" | "png" | null>(null);
@@ -740,6 +830,7 @@ export const MenuPrintModule: React.FC<MenuPrintModuleProps> = ({onNavigate}) =>
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const cutoutFileInputRef = useRef<HTMLInputElement>(null);
   const [placingLabels, setPlacingLabels] = useState(false);
   const placementSupported = (() => {
     const t = findTemplate(printMode, templateIds[printMode]);
@@ -897,10 +988,11 @@ export const MenuPrintModule: React.FC<MenuPrintModuleProps> = ({onNavigate}) =>
     e.target.value = "";
     if (!file) return;
     const index = editingIndex;
+    setUploadingDirect(false);
     setUploadingIndex(index);
     try {
       const result = await compressImageToWebP(file, {maxDimension: 1200, quality: 0.85});
-      updateMenu(index, {photo: result.dataUrl, photoOriginal: null});
+      updateMenu(index, {photo: result.dataUrl, photoOriginal: null, photoIsCutout: false, photoScale: 1, photoRotation: 0});
       setUploadingIndex(null);
       await removeBackground(index, result.dataUrl);
     } catch {
@@ -910,8 +1002,29 @@ export const MenuPrintModule: React.FC<MenuPrintModuleProps> = ({onNavigate}) =>
     }
   };
 
+  // Unggah gambar yang sudah tanpa background (PNG/WebP transparan) tanpa proses hapus background otomatis.
+  // Tepi kosong transparan di sekeliling gambar tetap dipangkas ringan supaya nampan langsung proporsional di kotak poster.
+  const handleDirectCutoutUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    const index = editingIndex;
+    setUploadingDirect(true);
+    setUploadingIndex(index);
+    try {
+      const trimmed = await trimTransparentMargins(file);
+      const result = await compressImageToWebP(trimmed, {maxDimension: 1200, quality: 0.9});
+      updateMenu(index, {photo: result.dataUrl, photoOriginal: null, photoIsCutout: true, photoScale: 1, photoRotation: 0});
+    } catch {
+      toast.error("Foto gagal dibaca. Coba gambar PNG atau WebP tanpa background.", "Foto nampan");
+    } finally {
+      setUploadingIndex(null);
+      setUploadingDirect(false);
+    }
+  };
+
   const editingPhoto = menus[editingIndex]?.photo;
-  const editingCutDone = Boolean(menus[editingIndex]?.photoOriginal);
+  const editingCutDone = isCutoutPhoto(menus[editingIndex]);
   useEffect(() => {
     if (editingPhoto && !editingCutDone) preloadBgRemoval();
   }, [editingPhoto, editingCutDone]);
@@ -927,7 +1040,7 @@ export const MenuPrintModule: React.FC<MenuPrintModuleProps> = ({onNavigate}) =>
     try {
       const trimmed = await cutoutTrayPhoto(source, setCutoutStatus);
       const result = await compressImageToWebP(new File([trimmed], "nampan.png", {type: "image/png"}), {maxDimension: 1200, quality: 0.9});
-      updateMenu(index, {photo: result.dataUrl, photoOriginal: source});
+      updateMenu(index, {photo: result.dataUrl, photoOriginal: source, photoIsCutout: true});
     } catch {
       toast.error("Background gagal dihapus. Periksa koneksi internet (model diunduh saat pertama kali), lalu coba lagi.", "Foto nampan");
     } finally {
@@ -965,7 +1078,7 @@ export const MenuPrintModule: React.FC<MenuPrintModuleProps> = ({onNavigate}) =>
   const trayPublishes = useMemo<TrayPublish[]>(
     () =>
       visibleMenus.flatMap((menu, i): TrayPublish[] => {
-        if (!menu.photo || !menu.photoOriginal) return [];
+        if (!menu.photo || !isCutoutPhoto(menu)) return [];
         const target = i === 0 ? "reguler" : "b3";
         const labels = stageLabelsOf(menu, i);
         return [labels ? {target, photo: menu.photo, labels, dishes: menu.items} : {target, photo: menu.photo, dishes: menu.items}];
@@ -989,6 +1102,9 @@ export const MenuPrintModule: React.FC<MenuPrintModuleProps> = ({onNavigate}) =>
             items: m.items,
             photoUrl: m.photo ? await uploadPosterPhoto(m.photo) : null,
             photoOriginalUrl: m.photoOriginal ? await uploadPosterPhoto(m.photoOriginal) : null,
+            photoIsCutout: isCutoutPhoto(m),
+            photoScale: m.photoScale ?? 1,
+            photoRotation: m.photoRotation ?? 0,
             largePortion: m.largePortion,
             smallPortion: m.smallPortion,
             labelPlacements: m.labelPlacements ?? null,
@@ -1401,43 +1517,174 @@ export const MenuPrintModule: React.FC<MenuPrintModuleProps> = ({onNavigate}) =>
 
               <div>
                 <span className={FIELD_LABEL}>Foto nampan</span>
-                <div className="flex items-center gap-3">
-                  <div className="w-16 h-16 rounded-lg border border-slate-200 bg-slate-50 overflow-hidden shrink-0 flex items-center justify-center">
-                    {current.photo ? (
-                      <img src={current.photo} alt="Foto nampan yang dipakai" className={`w-full h-full ${current.photoOriginal ? "object-contain" : "object-cover"}`} />
-                    ) : (
-                      <span className="text-[11px] text-slate-600 text-center leading-tight px-1">Foto contoh</span>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    <button type="button" onClick={() => fileInputRef.current?.click()} disabled={uploadingIndex !== null || cutoutIndex !== null} className={`${BTN_SECONDARY} disabled:opacity-50`}>
-                      {uploadingIndex === editingIndex ? "Memproses foto..." : current.photo ? "Ganti foto" : "Unggah foto"}
-                    </button>
-                    {current.photo && !current.photoOriginal && (
-                      <button type="button" onClick={handleRemoveBackground} disabled={cutoutIndex !== null} className={`${BTN_SECONDARY} disabled:opacity-50`}>
-                        {cutoutIndex === editingIndex ? cutoutStatus : "Hapus background"}
-                      </button>
-                    )}
-                    {current.photoOriginal && (
-                      <button type="button" onClick={() => updateMenu(editingIndex, {photo: current.photoOriginal ?? null, photoOriginal: null})} className={BTN_SECONDARY}>
-                        Kembalikan background
-                      </button>
-                    )}
-                    {current.photo && (
-                      <button type="button" onClick={() => updateMenu(editingIndex, {photo: null, photoOriginal: null})} disabled={cutoutIndex !== null} className={`${BTN_SECONDARY} disabled:opacity-50`}>
-                        Pakai foto contoh
-                      </button>
-                    )}
-                  </div>
-                  <input ref={fileInputRef} type="file" accept="image/*" onChange={handleImageUpload} className="hidden" tabIndex={-1} aria-hidden="true" />
-                </div>
-                <p className="mt-1 text-[11px] text-slate-600">Foto diambil dari atas, nampan tegak memanjang. Foto menutupi nampan contoh di template.</p>
-                {!current.photoOriginal && (
-                  <p className="mt-0.5 text-[11px] text-slate-600">Background dihapus otomatis setelah foto diunggah, supaya nampan menyatu dengan poster dan halaman menu. Pertama kali perlu mengunduh model sekitar 80 MB; foto tetap diproses di perangkat ini.</p>
-                )}
-                {current.photo && !current.photoOriginal && cutoutIndex === null && (
-                  <p className="mt-1 text-[11px] font-medium text-amber-800">Foto ini belum dikirim ke halaman menu, karena halaman menu hanya memakai foto tanpa background.</p>
-                )}
+                {(() => {
+                  const currentIsCutout = isCutoutPhoto(current);
+                  const photoScale = current.photoScale ?? 1;
+                  const photoRotation = current.photoRotation ?? 0;
+                  const isPhotoAdjusted = Math.abs(photoScale - 1) > 0.001 || photoRotation !== 0;
+                  return (
+                    <>
+                      <div className="flex items-start sm:items-center gap-3">
+                        <div
+                          className={`w-16 h-16 rounded-lg border border-slate-200 overflow-hidden shrink-0 flex items-center justify-center ${
+                            currentIsCutout
+                              ? "bg-slate-50 bg-[linear-gradient(45deg,#e2e8f0_25%,transparent_25%,transparent_75%,#e2e8f0_75%),linear-gradient(45deg,#e2e8f0_25%,transparent_25%,transparent_75%,#e2e8f0_75%)] bg-[length:12px_12px] bg-[position:0_0,6px_6px]"
+                              : "bg-slate-50"
+                          }`}
+                        >
+                          {current.photo ? (
+                            <img src={current.photo} alt="Foto nampan yang dipakai" className={`w-full h-full ${currentIsCutout ? "object-contain" : "object-cover"}`} />
+                          ) : (
+                            <span className="text-[11px] text-slate-600 text-center leading-tight px-1">Foto contoh</span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => fileInputRef.current?.click()}
+                            disabled={uploadingIndex !== null || cutoutIndex !== null}
+                            title="Unggah foto biasa lalu hapus background otomatis"
+                            className={`${BTN_SECONDARY} disabled:opacity-50`}
+                          >
+                            {uploadingIndex === editingIndex && !uploadingDirect ? "Memproses foto..." : current.photo ? "Ganti foto" : "Unggah foto"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => cutoutFileInputRef.current?.click()}
+                            disabled={uploadingIndex !== null || cutoutIndex !== null}
+                            title="Masukkan gambar PNG atau WebP yang sudah tanpa background tanpa proses hapus background"
+                            className={`${BTN_SECONDARY} disabled:opacity-50`}
+                          >
+                            {uploadingIndex === editingIndex && uploadingDirect ? "Memuat gambar..." : "Unggah tanpa background"}
+                          </button>
+                          {current.photo && !currentIsCutout && (
+                            <button type="button" onClick={handleRemoveBackground} disabled={cutoutIndex !== null} className={`${BTN_SECONDARY} disabled:opacity-50`}>
+                              {cutoutIndex === editingIndex ? cutoutStatus : "Hapus background"}
+                            </button>
+                          )}
+                          {current.photoOriginal && (
+                            <button
+                              type="button"
+                              onClick={() => updateMenu(editingIndex, {photo: current.photoOriginal ?? null, photoOriginal: null, photoIsCutout: false})}
+                              className={BTN_SECONDARY}
+                            >
+                              Kembalikan background
+                            </button>
+                          )}
+                          {current.photo && (
+                            <button
+                              type="button"
+                              onClick={() => updateMenu(editingIndex, {photo: null, photoOriginal: null, photoIsCutout: false, photoScale: 1, photoRotation: 0})}
+                              disabled={cutoutIndex !== null}
+                              className={`${BTN_SECONDARY} disabled:opacity-50`}
+                            >
+                              Pakai foto contoh
+                            </button>
+                          )}
+                        </div>
+                        <input ref={fileInputRef} type="file" accept="image/*" onChange={handleImageUpload} className="hidden" tabIndex={-1} aria-hidden="true" />
+                        <input ref={cutoutFileInputRef} type="file" accept="image/png,image/webp,image/*" onChange={handleDirectCutoutUpload} className="hidden" tabIndex={-1} aria-hidden="true" />
+                      </div>
+
+                      {current.photo && (
+                        <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-semibold text-slate-800">Ukuran & kemiringan foto</span>
+                            {isPhotoAdjusted && (
+                              <button
+                                type="button"
+                                onClick={() => updateMenu(editingIndex, {photoScale: 1, photoRotation: 0})}
+                                className="inline-flex items-center justify-center px-2 min-h-[44px] sm:min-h-[26px] rounded-md text-[11px] font-semibold text-emerald-800 hover:bg-emerald-50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+                              >
+                                Reset bawaan
+                              </button>
+                            )}
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <div>
+                              <div className="flex items-center justify-between gap-2 mb-1">
+                                <label htmlFor={`photo-scale-${editingIndex}`} className="text-[11px] font-medium text-slate-700">
+                                  Ukuran
+                                </label>
+                                <span className="font-mono text-[11px] font-semibold text-slate-900 tabular-nums">
+                                  {Math.round(photoScale * 100)}%
+                                </span>
+                              </div>
+                              <input
+                                id={`photo-scale-${editingIndex}`}
+                                type="range"
+                                min={40}
+                                max={200}
+                                step={1}
+                                value={Math.round(photoScale * 100)}
+                                onChange={(e) => updateMenu(editingIndex, {photoScale: Number(e.target.value) / 100})}
+                                className="w-full h-2 accent-emerald-700 cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+                              />
+                            </div>
+                            <div>
+                              <div className="flex items-center justify-between gap-2 mb-1">
+                                <label htmlFor={`photo-rot-${editingIndex}`} className="text-[11px] font-medium text-slate-700">
+                                  Kemiringan
+                                </label>
+                                <span className="font-mono text-[11px] font-semibold text-slate-900 tabular-nums">
+                                  {photoRotation > 0 ? `+${photoRotation}°` : `${photoRotation}°`}
+                                </span>
+                              </div>
+                              <input
+                                id={`photo-rot-${editingIndex}`}
+                                type="range"
+                                min={-180}
+                                max={180}
+                                step={1}
+                                value={photoRotation}
+                                onChange={(e) => updateMenu(editingIndex, {photoRotation: Number(e.target.value)})}
+                                className="w-full h-2 accent-emerald-700 cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+                              />
+                              <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => updateMenu(editingIndex, {photoRotation: wrapRotation(photoRotation - 90)})}
+                                  className="inline-flex items-center justify-center px-2 min-h-[44px] sm:min-h-[26px] rounded-md border border-slate-300 bg-white hover:bg-slate-100 text-[11px] font-medium text-slate-700 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+                                >
+                                  Putar -90°
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => updateMenu(editingIndex, {photoRotation: 0})}
+                                  disabled={photoRotation === 0}
+                                  className="inline-flex items-center justify-center px-2 min-h-[44px] sm:min-h-[26px] rounded-md border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-50 disabled:cursor-not-allowed text-[11px] font-medium text-slate-700 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+                                >
+                                  0°
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => updateMenu(editingIndex, {photoRotation: wrapRotation(photoRotation + 90)})}
+                                  className="inline-flex items-center justify-center px-2 min-h-[44px] sm:min-h-[26px] rounded-md border border-slate-300 bg-white hover:bg-slate-100 text-[11px] font-medium text-slate-700 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+                                >
+                                  Putar +90°
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      <p className="mt-1.5 text-[11px] text-slate-600">
+                        {currentIsCutout && !current.photoOriginal
+                          ? "Foto sudah tanpa background dan langsung dipakai tanpa diproses. Sesuaikan ukuran dan kemiringan di atas bila perlu."
+                          : "Foto diambil dari atas, nampan tegak memanjang. Pakai Unggah tanpa background bila gambar sudah transparan (PNG/WebP) agar tidak perlu diproses."}
+                      </p>
+                      {!currentIsCutout && (
+                        <p className="mt-0.5 text-[11px] text-slate-600">
+                          Unggah foto biasa menghapus background otomatis, supaya nampan menyatu dengan poster dan halaman menu. Pertama kali perlu mengunduh model sekitar 80 MB; foto tetap diproses di perangkat ini.
+                        </p>
+                      )}
+                      {current.photo && !currentIsCutout && cutoutIndex === null && (
+                        <p className="mt-1 text-[11px] font-medium text-amber-800">Foto ini belum dikirim ke halaman menu, karena halaman menu hanya memakai foto tanpa background.</p>
+                      )}
+                    </>
+                  );
+                })()}
                 {trayPublishes.length > 0 && (
                   <div aria-live="polite" className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 border border-slate-200 px-3 py-2">
                     <p className="text-xs text-slate-700 min-w-0">

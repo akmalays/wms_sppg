@@ -53,6 +53,18 @@ async function trimTransparent(blob: Blob): Promise<Blob> {
   return new Promise((resolve, reject) => out.toBlob((b) => (b ? resolve(b) : reject(new Error("Gagal memotong gambar."))), "image/png"));
 }
 
+/**
+ * Potong ruang kosong transparan di sekeliling gambar PNG/WebP yang sudah tanpa background (tanpa proses AI).
+ * Bila tidak ada tepi transparan atau gagal dibaca, kembalikan file aslinya apa adanya.
+ */
+export async function trimTransparentMargins(blob: Blob): Promise<Blob> {
+  try {
+    return await trimTransparent(blob);
+  } catch {
+    return blob;
+  }
+}
+
 // Pita terang di sekeliling nampan (wadah plastik putih, alas, atau pantulan meja) sering ikut dianggap nampan oleh model.
 // Pita itu putih keabu-abuan, sedangkan bibir logam nampan lebih gelap atau kebiruan, jadi pita dikupas dari luar
 // sampai bertemu bibir logam.

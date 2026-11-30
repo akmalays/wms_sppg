@@ -194,9 +194,13 @@ export const WebsiteCmsModule: React.FC = () => {
   const ingredientFileRef = useRef<HTMLInputElement>(null);
 
   const [isUploadingTodayMenuPhoto, setIsUploadingTodayMenuPhoto] = useState(false);
+  const [isUploadingTodayMenuCutout, setIsUploadingTodayMenuCutout] = useState(false);
   const todayMenuPhotoFileRef = useRef<HTMLInputElement>(null);
+  const todayMenuCutoutFileRef = useRef<HTMLInputElement>(null);
   const [isUploadingB3Photo, setIsUploadingB3Photo] = useState(false);
+  const [isUploadingB3Cutout, setIsUploadingB3Cutout] = useState(false);
   const b3PhotoFileRef = useRef<HTMLInputElement>(null);
+  const b3CutoutFileRef = useRef<HTMLInputElement>(null);
 
   const [qrCodeDataUrl, setQrCodeDataUrl] = useState<string>('');
   const [copiedQrLink, setCopiedQrLink] = useState(false);
@@ -687,7 +691,7 @@ export const WebsiteCmsModule: React.FC = () => {
     // Dari poster menu: nilai gizi per porsi, foto ompreng tanpa background, dan letak nama yang sudah diubah ke panggung
     // halaman publik. Gizi yang tidak ada di poster dikosongkan, supaya angka menu hari lain tidak tampil di menu ini.
     const poster = order.poster;
-    const cutoutOf = (m: MenuPosterMenu | undefined) => (m?.photoUrl && m.photoOriginalUrl ? m : undefined);
+    const cutoutOf = (m: MenuPosterMenu | undefined) => (m?.photoUrl && (m.photoIsCutout || m.photoOriginalUrl) ? m : undefined);
     const regularTray = cutoutOf(poster?.menus[0]);
     const b3Tray = poster?.printMode === 'DOUBLE' ? cutoutOf(poster.menus[1]) : undefined;
     const fromPoster: string[] = [];
@@ -888,25 +892,33 @@ export const WebsiteCmsModule: React.FC = () => {
   };
   const handleCutoutTodayMenuPhoto = () => cutoutTrayPhotoFor('imageUrl');
 
-  const uploadTrayPhotoFor = async (key: TrayPhotoKey, e: React.ChangeEvent<HTMLInputElement>) => {
+  const uploadTrayPhotoFor = async (
+    key: TrayPhotoKey,
+    e: React.ChangeEvent<HTMLInputElement>,
+    skipBgRemoval = false
+  ) => {
     const file = e.target.files?.[0];
     if (!file) return;
     const setBusy = key === 'imageUrl' ? setIsUploadingTodayMenuPhoto : setIsUploadingB3Photo;
+    const setDirectBusy = key === 'imageUrl' ? setIsUploadingTodayMenuCutout : setIsUploadingB3Cutout;
     const setStatus = trayStatusSetter(key);
 
     try {
       setBusy(true);
-      // Background dihapus otomatis agar ompreng menyatu dengan hero. Bila gagal, foto asli tetap dipakai dan
-      // petugas diberi tahu, tombol Hapus background bisa dicoba lagi.
+      setDirectBusy(skipBgRemoval);
       let upload: File = file;
-      try {
-        const { dataUrl } = await compressImageToWebP(file, { maxDimension: 1600, quality: 0.9 });
-        const blob = await cutoutTrayPhoto(dataUrl, setStatus);
-        upload = new File([blob], 'nampan.png', { type: 'image/png' });
-      } catch {
-        showError('Background gagal dihapus, foto diunggah apa adanya. Coba tombol Hapus background lagi saat koneksi baik.');
-      } finally {
-        setStatus('');
+      if (!skipBgRemoval) {
+        // Background dihapus otomatis agar ompreng menyatu dengan hero. Bila gagal, foto asli tetap dipakai dan
+        // petugas diberi tahu, tombol Hapus background bisa dicoba lagi.
+        try {
+          const { dataUrl } = await compressImageToWebP(file, { maxDimension: 1600, quality: 0.9 });
+          const blob = await cutoutTrayPhoto(dataUrl, setStatus);
+          upload = new File([blob], 'nampan.png', { type: 'image/png' });
+        } catch {
+          showError('Background gagal dihapus, foto diunggah apa adanya. Coba tombol Hapus background lagi saat koneksi baik.');
+        } finally {
+          setStatus('');
+        }
       }
       const result = await uploadCmsMedia(upload, 'menu');
       patchMenuToday({ [key]: result.url });
@@ -915,10 +927,12 @@ export const WebsiteCmsModule: React.FC = () => {
       showError('Gagal mengunggah foto menu.');
     } finally {
       setBusy(false);
+      setDirectBusy(false);
       if (e.target) e.target.value = '';
     }
   };
-  const handleUploadTodayMenuPhoto = (e: React.ChangeEvent<HTMLInputElement>) => uploadTrayPhotoFor('imageUrl', e);
+  const handleUploadTodayMenuPhoto = (e: React.ChangeEvent<HTMLInputElement>) => uploadTrayPhotoFor('imageUrl', e, false);
+  const handleUploadTodayMenuCutout = (e: React.ChangeEvent<HTMLInputElement>) => uploadTrayPhotoFor('imageUrl', e, true);
 
   const handleOpenAddIngredient = () => {
     const newId = `ing-${Date.now()}`;
@@ -1833,15 +1847,40 @@ export const WebsiteCmsModule: React.FC = () => {
                     </div>
                     <div className="min-w-0 flex-1 space-y-2">
                       <input type="file" ref={todayMenuPhotoFileRef} accept="image/*" onChange={handleUploadTodayMenuPhoto} className="hidden" />
+                      <input type="file" ref={todayMenuCutoutFileRef} accept="image/png,image/webp,image/*" onChange={handleUploadTodayMenuCutout} className="hidden" />
                       <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2">
-                        <button type="button" onClick={() => todayMenuPhotoFileRef.current?.click()} disabled={isUploadingTodayMenuPhoto} className={BTN_SECONDARY}>
+                        <button
+                          type="button"
+                          onClick={() => todayMenuPhotoFileRef.current?.click()}
+                          disabled={isUploadingTodayMenuPhoto}
+                          title="Unggah foto biasa lalu hapus background otomatis"
+                          className={`${BTN_SECONDARY} disabled:opacity-60`}
+                        >
                           <Upload className="w-4 h-4 shrink-0" />
-                          <span className="truncate">{isUploadingTodayMenuPhoto ? (trayCutoutStatus || 'Memproses...') : 'Unggah foto'}</span>
+                          <span className="truncate">{isUploadingTodayMenuPhoto && !isUploadingTodayMenuCutout ? (trayCutoutStatus || 'Memproses...') : 'Unggah foto'}</span>
                         </button>
-                        <button type="button" onClick={handleCutoutTodayMenuPhoto} disabled={Boolean(trayCutoutStatus) || !menuToday.imageUrl} className={`${BTN_SECONDARY} disabled:opacity-60 disabled:cursor-wait`}>
+                        <button
+                          type="button"
+                          onClick={() => todayMenuCutoutFileRef.current?.click()}
+                          disabled={isUploadingTodayMenuPhoto}
+                          title="Unggah gambar PNG atau WebP yang sudah tanpa background tanpa diproses"
+                          className={`${BTN_SECONDARY} col-span-2 sm:col-span-1 disabled:opacity-60`}
+                        >
+                          <Upload className="w-4 h-4 shrink-0" />
+                          <span className="truncate">{isUploadingTodayMenuCutout ? 'Mengunggah...' : 'Unggah tanpa background'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleCutoutTodayMenuPhoto}
+                          disabled={isUploadingTodayMenuPhoto || Boolean(trayCutoutStatus) || !menuToday.imageUrl}
+                          className={`${BTN_SECONDARY} col-span-2 sm:col-span-1 disabled:opacity-60 disabled:cursor-wait`}
+                        >
                           <span className="truncate">{!isUploadingTodayMenuPhoto && trayCutoutStatus ? trayCutoutStatus : 'Hapus bg'}</span>
                         </button>
                       </div>
+                      <p className="text-[11px] text-slate-600">
+                        Unggah foto biasa menghapus background otomatis. Pakai Unggah tanpa background bila gambar sudah transparan (PNG/WebP).
+                      </p>
                       <Select
                         aria-label="Pakai foto contoh"
                         className="w-full sm:max-w-xs"
@@ -1992,23 +2031,45 @@ export const WebsiteCmsModule: React.FC = () => {
                       )}
                     </div>
                     <div className="min-w-0 flex-1 space-y-2">
-                      <input type="file" ref={b3PhotoFileRef} accept="image/*" onChange={e => uploadTrayPhotoFor('imageUrlB3', e)} className="hidden" />
+                      <input type="file" ref={b3PhotoFileRef} accept="image/*" onChange={e => uploadTrayPhotoFor('imageUrlB3', e, false)} className="hidden" />
+                      <input type="file" ref={b3CutoutFileRef} accept="image/png,image/webp,image/*" onChange={e => uploadTrayPhotoFor('imageUrlB3', e, true)} className="hidden" />
                       <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2">
-                        <button type="button" onClick={() => b3PhotoFileRef.current?.click()} disabled={isUploadingB3Photo} className={BTN_SECONDARY}>
+                        <button
+                          type="button"
+                          onClick={() => b3PhotoFileRef.current?.click()}
+                          disabled={isUploadingB3Photo}
+                          title="Unggah foto biasa lalu hapus background otomatis"
+                          className={`${BTN_SECONDARY} disabled:opacity-60`}
+                        >
                           <Upload className="w-4 h-4 shrink-0" />
-                          <span className="truncate">{isUploadingB3Photo ? (trayCutoutStatusB3 || 'Memproses...') : 'Unggah foto'}</span>
+                          <span className="truncate">{isUploadingB3Photo && !isUploadingB3Cutout ? (trayCutoutStatusB3 || 'Memproses...') : 'Unggah foto'}</span>
                         </button>
-                        <button type="button" onClick={() => cutoutTrayPhotoFor('imageUrlB3')} disabled={Boolean(trayCutoutStatusB3) || !menuToday.imageUrlB3} className={`${BTN_SECONDARY} disabled:opacity-60 disabled:cursor-wait`}>
+                        <button
+                          type="button"
+                          onClick={() => b3CutoutFileRef.current?.click()}
+                          disabled={isUploadingB3Photo}
+                          title="Unggah gambar PNG atau WebP yang sudah tanpa background tanpa diproses"
+                          className={`${BTN_SECONDARY} col-span-2 sm:col-span-1 disabled:opacity-60`}
+                        >
+                          <Upload className="w-4 h-4 shrink-0" />
+                          <span className="truncate">{isUploadingB3Cutout ? 'Mengunggah...' : 'Unggah tanpa background'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => cutoutTrayPhotoFor('imageUrlB3')}
+                          disabled={isUploadingB3Photo || Boolean(trayCutoutStatusB3) || !menuToday.imageUrlB3}
+                          className={`${BTN_SECONDARY} disabled:opacity-60 disabled:cursor-wait`}
+                        >
                           <span className="truncate">{!isUploadingB3Photo && trayCutoutStatusB3 ? trayCutoutStatusB3 : 'Hapus bg'}</span>
                         </button>
                         {menuToday.imageUrlB3 && (
-                          <button type="button" onClick={() => patchMenuToday({ imageUrlB3: '', trayLabelsB3: null })} className={`${BTN_SECONDARY} col-span-2 sm:col-span-1 text-rose-700`}>
+                          <button type="button" onClick={() => patchMenuToday({ imageUrlB3: '', trayLabelsB3: null })} className={`${BTN_SECONDARY} text-rose-700`}>
                             <Trash2 className="w-4 h-4 shrink-0" />
                             Hapus foto
                           </button>
                         )}
                       </div>
-                      <p className="text-[11px] text-slate-500">Nama hidangan dan panahnya diatur di bagian Menu &amp; foto, pilih Menu 3B.</p>
+                      <p className="text-[11px] text-slate-600">Nama hidangan dan panahnya diatur di bagian Menu &amp; foto, pilih Menu 3B. Pakai Unggah tanpa background bila gambar sudah transparan.</p>
                     </div>
                   </div>
                 </div>
