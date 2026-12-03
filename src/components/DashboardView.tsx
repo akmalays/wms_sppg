@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { normalizeToStandardCategory } from '../utils/categoryStandards';
 import { Select } from './common/Select';
 import { warehouseDb, APP_SETTINGS_CHANGED_EVENT } from '../db/storage';
-import { getBeneficiaryRecap } from '../utils/beneficiaryRecap';
+import { getBeneficiaryRecap, getDailyPortionBreakdown } from '../utils/beneficiaryRecap';
 import {
   ItemMaster,
   ReceivingDocument,
@@ -30,6 +30,7 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import { ReceivingDetailModal } from './ReceivingDetailModal';
+import { TargetPortionDetailModal } from './TargetPortionDetailModal';
 import { DailyChecklistWidget } from './DailyChecklistWidget';
 import { localDateIso } from '../utils/localDate';
 import { isAwaitingDelivery, isOrderedPurchaseOrder, poDateForMenu } from '../utils/poSupplier';
@@ -143,6 +144,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate, onRefr
   const [opnames] = useState<StockOpnameSession[]>(() => warehouseDb.getOpnames());
   const [menuOrders] = useState<MenuOrder[]>(() => warehouseDb.getMenuOrders());
   const [selectedReceivingDoc, setSelectedReceivingDoc] = useState<ReceivingDocument | null>(null);
+  const [portionModalDate, setPortionModalDate] = useState<string | null>(null);
 
   // Search & filter state for stock triage table
   const [stockSearchQuery, setStockSearchQuery] = useState('');
@@ -224,6 +226,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate, onRefr
   // Today's menu, or the most recent menu order when nothing is scheduled today
   const todaysMenu = menuOrders.find(m => m.date === today) || menuOrders[0];
   const isMenuToday = !!todaysMenu && todaysMenu.date === today;
+
+  // Rincian target porsi hari ini & tanggal menu (3B vs Peserta Didik)
+  const todayPortions = useMemo(
+    () => getDailyPortionBreakdown(today, menuOrders),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [today, menuOrders, recapVersion],
+  );
+  const menuSectionPortions = useMemo(
+    () => (todaysMenu ? getDailyPortionBreakdown(todaysMenu.date, menuOrders) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [todaysMenu, menuOrders, recapVersion],
+  );
 
   // Menu yang pesanan PO-nya terbentuk / dijadwalkan hari ini (dipesan H-1 untuk menu besok)
   const menuWithPoToday = useMemo(() => {
@@ -523,6 +537,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate, onRefr
         onPrint={onPrintReceiving}
       />
 
+      {/* Modal Rincian Target Porsi (3B vs Peserta Didik, bisa digeser per hari) */}
+      <TargetPortionDetailModal
+        isOpen={portionModalDate !== null}
+        initialDate={portionModalDate || today}
+        menuOrders={menuOrders}
+        recapVersion={recapVersion}
+        onClose={() => setPortionModalDate(null)}
+        onOpenPortionsPage={() => onNavigate('menu_portions')}
+      />
+
       {/* 1. HEADER & RINGKASAN HARI INI */}
       <section className={`${SECTION} p-4 sm:p-5`}>
         <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-3 lg:gap-4">
@@ -573,10 +597,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate, onRefr
         )}
 
         {/* Key numbers: each tile answers one morning question, colored only when it needs attention */}
-        <dl className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-2.5 mt-4 sm:mt-5">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-2.5 mt-4 sm:mt-5">
           <div className="rounded-lg bg-slate-50 p-3 sm:p-3.5">
-            <dt className="text-[11px] text-slate-600 font-medium">Bahan PO sudah tiba</dt>
-            <dd className="mt-1.5">
+            <div className="text-[11px] text-slate-600 font-medium">Bahan PO sudah tiba</div>
+            <div className="mt-1.5">
               <span className="text-2xl font-bold text-slate-900 font-mono tabular-nums">
                 {arrivedPoItems.length}
               </span>
@@ -584,27 +608,57 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate, onRefr
               <p className="text-[11px] text-slate-600 mt-0.5">
                 {todaysReceivings.length} surat terima (GR) dicatat
               </p>
-            </dd>
+            </div>
           </div>
 
-          <div className="rounded-lg bg-slate-50 p-3 sm:p-3.5">
-            <dt className="text-[11px] text-slate-600 font-medium">Target porsi</dt>
-            <dd className="mt-1.5">
-              <span className="text-2xl font-bold text-slate-900 font-mono tabular-nums">
-                {isMenuToday ? todaysMenu.targetPortions.toLocaleString('id-ID') : '-'}
+          <button
+            type="button"
+            onClick={() => setPortionModalDate(today)}
+            aria-label="Lihat rincian target porsi 3B dan Peserta Didik per hari"
+            className={`rounded-lg bg-slate-50 border border-slate-200 hover:border-emerald-300 hover:bg-emerald-50/40 transition-colors p-3 sm:p-3.5 text-left cursor-pointer group flex flex-col justify-between ${FOCUS}`}
+          >
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="text-[11px] text-slate-600 font-medium">Target porsi</span>
+              <span className="inline-flex items-center gap-0.5 text-[11px] font-medium text-emerald-700 group-hover:text-emerald-800 shrink-0">
+                Rincian
+                <ChevronRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
               </span>
-              <span className="text-xs text-slate-500 ml-1">porsi</span>
-              <p className="text-[11px] text-slate-600 mt-0.5 truncate">
-                {isMenuToday ? todaysMenu.menuTitle : 'Menu hari ini belum dibuat'}
-              </p>
-            </dd>
-          </div>
+            </div>
+            <div className="mt-1.5">
+              <div>
+                <span className="text-2xl font-bold text-slate-900 font-mono tabular-nums">
+                  {todayPortions.source !== 'EMPTY' ? todayPortions.totalPortions.toLocaleString('id-ID') : '-'}
+                </span>
+                <span className="text-xs text-slate-500 ml-1">porsi</span>
+              </div>
+              {(todayPortions.source === 'RECAP' || todayPortions.source === 'ORDER') ? (
+                <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-slate-600">
+                  <span>
+                    3B <strong className="font-mono tabular-nums text-slate-800">{todayPortions.group3B.total.toLocaleString('id-ID')}</strong>
+                  </span>
+                  <span>
+                    Peserta didik{' '}
+                    <strong className="font-mono tabular-nums text-slate-800">
+                      {todayPortions.groupPesertaDidik.total.toLocaleString('id-ID')}
+                    </strong>
+                  </span>
+                </div>
+              ) : (
+                <p className="text-[11px] text-slate-600 mt-0.5 truncate">
+                  {todayPortions.menuTitle || 'Menu hari ini belum dibuat'}
+                </p>
+              )}
+              {(todayPortions.source === 'RECAP' || todayPortions.source === 'ORDER') && todayPortions.menuTitle && (
+                <p className="text-[11px] text-slate-500 mt-0.5 truncate">{todayPortions.menuTitle}</p>
+              )}
+            </div>
+          </button>
 
           <div className={`rounded-lg p-3 sm:p-3.5 ${totalAlertsCount > 0 ? 'bg-amber-50' : 'bg-slate-50'}`}>
-            <dt className={`text-[11px] font-medium ${totalAlertsCount > 0 ? 'text-amber-800' : 'text-slate-600'}`}>
+            <div className={`text-[11px] font-medium ${totalAlertsCount > 0 ? 'text-amber-800' : 'text-slate-600'}`}>
               Perlu ditindaklanjuti
-            </dt>
-            <dd className="mt-1.5">
+            </div>
+            <div className="mt-1.5">
               <span className={`text-2xl font-bold font-mono tabular-nums ${totalAlertsCount > 0 ? 'text-amber-800' : 'text-slate-900'}`}>
                 {totalAlertsCount}
               </span>
@@ -612,20 +666,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate, onRefr
               <p className={`text-[11px] mt-0.5 ${outOfStockItems.length > 0 ? 'text-rose-700 font-semibold' : 'text-slate-600'}`}>
                 {outOfStockItems.length > 0 ? `${outOfStockItems.length} bahan stoknya habis` : 'Tidak ada stok habis'}
               </p>
-            </dd>
+            </div>
           </div>
 
           <div className="rounded-lg bg-slate-50 p-3 sm:p-3.5">
-            <dt className="text-[11px] text-slate-600 font-medium">Alat dapur siap pakai</dt>
-            <dd className="mt-1.5">
+            <div className="text-[11px] text-slate-600 font-medium">Alat dapur siap pakai</div>
+            <div className="mt-1.5">
               <span className="text-2xl font-bold text-slate-900 font-mono tabular-nums">{goodEquipmentCount}</span>
               <span className="text-xs text-slate-500 ml-1">dari {equipment.length}</span>
               <p className={`text-[11px] mt-0.5 ${damagedEquipment.length > 0 ? 'text-rose-700 font-semibold' : 'text-slate-600'}`}>
                 {damagedEquipment.length > 0 ? `${damagedEquipment.length} rusak atau diperbaiki` : 'Tidak ada alat rusak'}
               </p>
-            </dd>
+            </div>
           </div>
-        </dl>
+        </div>
       </section>
 
       {/* 2. PERLU TINDAKAN */}
@@ -927,7 +981,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate, onRefr
             title={isMenuToday || !todaysMenu ? 'Menu MBG Hari Ini' : 'Menu MBG Terakhir'}
             summary={
               isMenuToday
-                ? `${todaysMenu.menuTitle} · ${todaysMenu.targetPortions.toLocaleString('id-ID')} porsi`
+                ? `${todaysMenu.menuTitle} · ${(menuSectionPortions && menuSectionPortions.source !== 'EMPTY'
+                    ? menuSectionPortions.totalPortions
+                    : todaysMenu.targetPortions
+                  ).toLocaleString('id-ID')} porsi`
                 : todaysMenu
                 ? 'Menu hari ini belum dibuat'
                 : 'Belum ada menu yang dibuat'
@@ -955,9 +1012,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate, onRefr
                       <h3 className="text-base font-bold text-slate-900 leading-snug">{todaysMenu.menuTitle}</h3>
                       <p className="text-[11px] text-slate-600 font-mono mt-0.5">Order #{todaysMenu.id}</p>
                     </div>
-                    <span className="px-2 py-0.5 rounded-md text-[11px] font-semibold font-mono bg-slate-100 text-slate-800">
-                      {todaysMenu.targetPortions.toLocaleString('id-ID')} porsi
-                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setPortionModalDate(todaysMenu.date)}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 min-h-[44px] sm:min-h-[28px] rounded-md text-[11px] font-semibold font-mono tabular-nums bg-slate-100 hover:bg-emerald-50 hover:text-emerald-800 border border-slate-200 hover:border-emerald-200 text-slate-800 transition-colors cursor-pointer ${FOCUS}`}
+                      title="Lihat rincian target porsi 3B dan Peserta Didik"
+                    >
+                      {(menuSectionPortions && menuSectionPortions.source !== 'EMPTY'
+                        ? menuSectionPortions.totalPortions
+                        : todaysMenu.targetPortions
+                      ).toLocaleString('id-ID')}{' '}
+                      porsi
+                      <ChevronRight className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
+                    </button>
                   </div>
 
                   {todaysMenu.menuDescription && (

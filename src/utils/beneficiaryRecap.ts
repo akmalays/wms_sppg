@@ -1,4 +1,4 @@
-import { SchoolBeneficiaryAllocation, User } from '../types/warehouse';
+import { MenuOrder, SchoolBeneficiaryAllocation, User } from '../types/warehouse';
 import { warehouseDb } from '../db/storage';
 
 // Rekap harian jumlah penerima manfaat per sekolah. Disimpan terpisah dari menu agar angka harian
@@ -179,4 +179,175 @@ export function parseBeneficiaryRecapText(text: string, schools: SchoolBeneficia
   });
 
   return { matched, unmatched, reportedTotal };
+}
+
+// ---------------------------------------------------------------------------
+// Pengelompokan target porsi harian: Kelompok 3B (Busui, Ibu Hamil, Balita)
+// vs Peserta Didik (semua sekolah di luar 3B).
+// ---------------------------------------------------------------------------
+
+const STUDENT_CATEGORY_RE = /\b(paud|tk|kb|sd|mi|smp|mts|sma|smk|ma|slb|peserta\s*didik)\b/i;
+const GROUP_3B_CATEGORY_RE = /\b(3b|b3)\b|ibu\s*hamil|ibu\s*menyusui|bumil|busui|balita|posyandu/i;
+const STUDENT_NAME_PREFIX_RE = /\b(kb|tk|tkm|paud|ra|sd|sdn|sdi|mi|mis|smp|smpn|mts|sma|sman|smk|ma|slb)\b/i;
+const GROUP_3B_NAME_RE = /\b(3b|b3|bumil|busui|balita|posyandu)\b|ibu\s*hamil|ibu\s*menyusui/i;
+
+export function is3BBeneficiary(category?: string, schoolName?: string): boolean {
+  const cat = (category || '').trim();
+  const name = (schoolName || '').trim();
+  if (cat) {
+    if (GROUP_3B_CATEGORY_RE.test(cat) && !STUDENT_CATEGORY_RE.test(cat)) return true;
+    if (STUDENT_CATEGORY_RE.test(cat)) return false;
+  }
+  if (!name) return false;
+  if (STUDENT_NAME_PREFIX_RE.test(name)) return false;
+  return GROUP_3B_NAME_RE.test(name);
+}
+
+export type PortionDataSource = 'RECAP' | 'ORDER' | 'MENU_ONLY' | 'EMPTY';
+
+export interface PortionBreakdownItem {
+  id: string;
+  name: string;
+  category: string;
+  count: number;
+  skipReason?: SkipReason;
+  usualCount?: number;
+}
+
+export interface PortionGroupSummary {
+  items: PortionBreakdownItem[];
+  total: number;
+  activeCount: number;
+  skippedCount: number;
+}
+
+export interface DailyPortionBreakdown {
+  date: string;
+  source: PortionDataSource;
+  menuTitle?: string;
+  menuOrderId?: string;
+  group3B: PortionGroupSummary;
+  groupPesertaDidik: PortionGroupSummary;
+  totalPortions: number;
+  reportedTotal?: number;
+  updatedBy?: string;
+  updatedAt?: string;
+}
+
+function summarizeGroup(items: PortionBreakdownItem[]): PortionGroupSummary {
+  let total = 0;
+  let activeCount = 0;
+  let skippedCount = 0;
+  items.forEach(item => {
+    const qty = Number(item.count) || 0;
+    total += qty;
+    if (qty > 0) activeCount += 1;
+    else if (item.skipReason) skippedCount += 1;
+  });
+  return { items, total, activeCount, skippedCount };
+}
+
+function splitEntries(items: PortionBreakdownItem[]) {
+  const items3B: PortionBreakdownItem[] = [];
+  const itemsStudents: PortionBreakdownItem[] = [];
+  items.forEach(item => {
+    if (is3BBeneficiary(item.category, item.name)) {
+      items3B.push(item);
+    } else {
+      itemsStudents.push(item);
+    }
+  });
+  return {
+    group3B: summarizeGroup(items3B),
+    groupPesertaDidik: summarizeGroup(itemsStudents),
+  };
+}
+
+/**
+ * Menghitung rincian target porsi untuk satu tanggal dengan urutan sumber:
+ * 1. Rekap penerima manfaat harian tersimpan (`RECAP`)
+ * 2. Alokasi penerima manfaat pada menu tanggal tersebut (`ORDER`)
+ * 3. Target porsi menu tanpa rincian penerima (`MENU_ONLY`)
+ * 4. Belum ada data (`EMPTY`)
+ */
+export function getDailyPortionBreakdown(date: string, menuOrders: MenuOrder[]): DailyPortionBreakdown {
+  const recap = getBeneficiaryRecap(date);
+  const dayOrders = menuOrders.filter(o => o.date === date && o.status !== 'CANCELLED');
+  const primaryOrder = dayOrders.find(o => o.beneficiaryAllocations && o.beneficiaryAllocations.length > 0) || dayOrders[0];
+
+  if (recap) {
+    const items: PortionBreakdownItem[] = recap.entries.map(e => ({
+      id: e.schoolId,
+      name: e.schoolName,
+      category: e.category,
+      count: Number(e.count) || 0,
+      skipReason: e.skipReason,
+      usualCount: e.usualCount,
+    }));
+    const { group3B, groupPesertaDidik } = splitEntries(items);
+    return {
+      date,
+      source: 'RECAP',
+      menuTitle: primaryOrder?.menuTitle,
+      menuOrderId: primaryOrder?.id,
+      group3B,
+      groupPesertaDidik,
+      totalPortions: group3B.total + groupPesertaDidik.total,
+      reportedTotal: recap.reportedTotal,
+      updatedBy: recap.updatedBy,
+      updatedAt: recap.updatedAt,
+    };
+  }
+
+  if (primaryOrder?.beneficiaryAllocations && primaryOrder.beneficiaryAllocations.length > 0) {
+    const items: PortionBreakdownItem[] = primaryOrder.beneficiaryAllocations.map(a => ({
+      id: a.id,
+      name: a.schoolName,
+      category: a.category,
+      count: Number(a.portionCount) || 0,
+    }));
+    const { group3B, groupPesertaDidik } = splitEntries(items);
+    return {
+      date,
+      source: 'ORDER',
+      menuTitle: primaryOrder.menuTitle,
+      menuOrderId: primaryOrder.id,
+      group3B,
+      groupPesertaDidik,
+      totalPortions: group3B.total + groupPesertaDidik.total,
+    };
+  }
+
+  if (primaryOrder && Number(primaryOrder.targetPortions) > 0) {
+    return {
+      date,
+      source: 'MENU_ONLY',
+      menuTitle: primaryOrder.menuTitle,
+      menuOrderId: primaryOrder.id,
+      group3B: summarizeGroup([]),
+      groupPesertaDidik: summarizeGroup([]),
+      totalPortions: Number(primaryOrder.targetPortions) || 0,
+    };
+  }
+
+  return {
+    date,
+    source: 'EMPTY',
+    menuTitle: primaryOrder?.menuTitle,
+    menuOrderId: primaryOrder?.id,
+    group3B: summarizeGroup([]),
+    groupPesertaDidik: summarizeGroup([]),
+    totalPortions: 0,
+  };
+}
+
+/** Daftar tanggal (urut naik) yang memiliki rekap porsi atau menu aktif. */
+export function getAvailablePortionDates(menuOrders: MenuOrder[]): string[] {
+  const dates = new Set<string>(getAllBeneficiaryRecapDates());
+  menuOrders.forEach(o => {
+    if (o.date && o.status !== 'CANCELLED' && ((o.beneficiaryAllocations && o.beneficiaryAllocations.length > 0) || Number(o.targetPortions) > 0)) {
+      dates.add(o.date);
+    }
+  });
+  return Array.from(dates).sort();
 }

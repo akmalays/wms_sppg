@@ -47,6 +47,7 @@ import {DeliveryNotesSubModule} from "./DeliveryNotesSubModule";
 import {PoEditModal} from "./PoEditModal";
 import {PoWhatsappPasteModal, WaImportedPoRow} from "./PoWhatsappPasteModal";
 import { DocSignatureToggle, OfficerSignatureImg } from './common/OfficerSignatureImg';
+import { ActiveDaysIncentivePanel } from './ActiveDaysIncentivePanel';
 import {handleGridKeyDown} from "../utils/gridNav";
 
 const PO_UNIT_OPTIONS = ["Kg", "Gram", "Liter", "Pcs", "Pack", "Dus", "Ikat", "Butir", "Roll", "Botol", "Jerigen", "Pouch", "Rim"];
@@ -442,7 +443,7 @@ export const MenuOrdersModule: React.FC<MenuOrdersModuleProps> = ({onNavigate, o
   const [selectedBeneficiaryCategory, setSelectedBeneficiaryCategory] = useState<string>("ALL");
   const [beneficiaryStatusFilter, setBeneficiaryStatusFilter] = useState<string>("ALL");
   const [schoolSearchQuery, setSchoolSearchQuery] = useState("");
-  const [beneficiaryViewMode, setBeneficiaryViewMode] = useState<"REKAP_HARIAN" | "DETAIL_HARIAN">(
+  const [beneficiaryViewMode, setBeneficiaryViewMode] = useState<"REKAP_HARIAN" | "DETAIL_HARIAN" | "HARI_AKTIF">(
     initialView === "PORSI_HARI_INI" ? "DETAIL_HARIAN" : "REKAP_HARIAN",
   );
   // Tab navbar kembali ke "Menu" setelah dibuka lewat pengingat, tanpa memuat ulang modul
@@ -3341,10 +3342,11 @@ export const MenuOrdersModule: React.FC<MenuOrdersModuleProps> = ({onNavigate, o
         <div className="space-y-4">
           {/* Pilih tampilan */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div role="tablist" aria-label="Tampilan porsi" className="inline-flex gap-1 p-1 bg-slate-100 border border-slate-200 rounded-lg text-xs w-fit">
+            <div role="tablist" aria-label="Tampilan porsi" className="inline-flex flex-wrap gap-1 p-1 bg-slate-100 border border-slate-200 rounded-lg text-xs w-fit">
               {([
                 {id: "DETAIL_HARIAN", label: "Porsi hari ini"},
                 {id: "REKAP_HARIAN", label: "Rekap periode"},
+                {id: "HARI_AKTIF", label: "Hari aktif & insentif"},
               ] as const).map((v) => (
                 <button
                   key={v.id}
@@ -3554,6 +3556,16 @@ export const MenuOrdersModule: React.FC<MenuOrdersModuleProps> = ({onNavigate, o
                 </div>
               </div>
             </div>
+          )}
+
+          {/* MODE 3: HARI AKTIF & INSENTIF PER PERIODE 2 MINGGUAN */}
+          {beneficiaryViewMode === "HARI_AKTIF" && (
+            <ActiveDaysIncentivePanel
+              masterSchools={masterSchools}
+              orders={orders}
+              recapVersion={recapVersion}
+              currentUser={currentUser}
+            />
           )}
 
           {/* MODE 2: DETAIL ALOKASI PER TANGGAL */}
