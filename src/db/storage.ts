@@ -44,6 +44,7 @@ import {
   REAL_EMPLOYEES,
   REAL_ATTENDANCE_LOGS,
 } from './realSeedData';
+import { assertWritable, isGuestReadOnly } from '../utils/guestMode';
 import { getRomanMonth, getYearFromDate, generateNextPoNumber, poNumberForDate } from '../utils/poNumberGenerator';
 import { isPendingSupplierPo, isRestockPurchaseOrder, PENDING_SUPPLIER_NAME, poDateForMenu } from '../utils/poSupplier';
 import { angkaTerbilang } from '../utils/numberToWords';
@@ -2363,7 +2364,7 @@ class WarehouseDatabase {
 
   // Tulis ke Supabase tanpa menunggu; kegagalan dilaporkan ke layar, data tetap ada di cache lokal.
   private pushCloud(label: string, run: () => PromiseLike<{ error: any }>): void {
-    if (!isSupabaseConfigured()) return;
+    if (!isSupabaseConfigured() || isGuestReadOnly()) return;
     run().then(({ error }) => {
       if (error) reportCloudWriteError(label, error);
     });
@@ -2375,7 +2376,7 @@ class WarehouseDatabase {
    * Koneksi putus (sinyal lemah di gudang) dicoba ulang sampai 3 kali; error dari database tidak.
    */
   private pushCloudSequence(steps: CloudStep[], onSettled?: () => void): void {
-    if (!isSupabaseConfigured()) {
+    if (!isSupabaseConfigured() || isGuestReadOnly()) {
       onSettled?.();
       return;
     }
@@ -2599,7 +2600,7 @@ class WarehouseDatabase {
     }
     if (data && data.length > 0) {
       opts.setLocal(data.map(opts.fromRow));
-    } else if (opts.seed && opts.getLocal().length > 0) {
+    } else if (opts.seed && !isGuestReadOnly() && opts.getLocal().length > 0) {
       const rows = opts.toRows(opts.getLocal());
       const { error: upErr } = await supabase.from(opts.table).upsert(rows);
       if (upErr) console.error(`Supabase ${opts.table} gagal diunggah:`, upErr.message);
@@ -2709,7 +2710,7 @@ class WarehouseDatabase {
       const cloudKeys = new Set((settingRows || []).map((r: any) => r.key as string));
       const merged: Record<string, unknown> = { ...this.appSettings };
       (settingRows || []).forEach((r: any) => { merged[r.key] = r.value; });
-      if (seed) {
+      if (seed && !isGuestReadOnly()) {
         const localOnly = Object.keys(this.appSettings).filter(k => !cloudKeys.has(k));
         if (localOnly.length > 0) {
           const { error: upErr } = await supabase
@@ -2735,7 +2736,7 @@ class WarehouseDatabase {
       const cloud = (cloudLogs || []).map(mapSupabaseToAudit);
       const cloudIds = new Set(cloud.map(l => l.id));
       const localOnly = this.auditLogs.filter(l => !cloudIds.has(l.id));
-      if (seed && localOnly.length > 0) {
+      if (seed && !isGuestReadOnly() && localOnly.length > 0) {
         const { error: upErr } = await supabase.from('audit_logs').insert(localOnly.map(mapAuditToSupabase));
         if (upErr) console.error('Supabase audit_logs gagal diunggah:', upErr.message);
       }
@@ -6632,8 +6633,76 @@ class WarehouseDatabase {
   }
 }
 
-// Export single singleton instance
-export const warehouseDb = new WarehouseDatabase();
+// Daftar metode baca yang tetap diizinkan saat Mode Tamu (Hanya Baca) aktif.
+// Seluruh metode lain (simpan, ubah, hapus, catat, reset) diblokir terpusat agar tidak ada mutasi yang lolos.
+const READ_ONLY_DB_METHODS = new Set<string>([
+  'loadFromSupabase',
+  'getAppSetting',
+  'getSchoolBeneficiaries',
+  'getItems',
+  'getItemById',
+  'getSuppliers',
+  'getSupplierById',
+  'getReceivings',
+  'getReceivingDocs',
+  'getReceivingById',
+  'getTransactions',
+  'fetchItemTransactionsFromCloud',
+  'getOpnames',
+  'getEquipment',
+  'getAuditLogs',
+  'notifyAllChanged',
+  'notifyItemsChanged',
+  'getIssueCorrections',
+  'getNetIssuedQuantity',
+  'getDailyFlowData',
+  'nextSupplierId',
+  'getNonFoodExpenses',
+  'getPurchaseOrders',
+  'getPurchaseOrderById',
+  'getMenuOrders',
+  'isPurchaseOrderLocked',
+  'getPurchaseOrdersByMenuOrderId',
+  'getWasteLogs',
+  'getWastePhotosByDate',
+  'getWastePhotos',
+  'getDailyTodos',
+  'getTodosInRange',
+  'getLastTodoDateBefore',
+  'getAllTodos',
+  'getDailyTodoReportNote',
+  'getEmployees',
+  'getEmployeeById',
+  'getAttendanceLogs',
+  'getAttendancePhoto',
+  'getSignerName',
+  'getSignerNameFromEmployees',
+  'getDocumentSigners',
+  'getSppgHeadName',
+  'getPoReceivingDrafts',
+  'getPoReceivingDraft',
+  'getUsers',
+  'getUserPassword',
+  'verifyUserCredentials',
+]);
+
+// Export single singleton instance wrapped with central Guest read-only guard
+const rawWarehouseDb = new WarehouseDatabase();
+export const warehouseDb: WarehouseDatabase = new Proxy(rawWarehouseDb, {
+  get(target, prop, receiver) {
+    const val = Reflect.get(target, prop, receiver);
+    if (typeof val !== 'function') return val;
+    if (typeof prop === 'string' && !READ_ONLY_DB_METHODS.has(prop)) {
+      return (...args: unknown[]) => {
+        if (isGuestReadOnly()) {
+          assertWritable();
+        }
+        return val.apply(target, args);
+      };
+    }
+    return val.bind(target);
+  },
+});
 
 /** Garis isian untuk tanda tangan yang namanya belum tercatat. */
 export const SIGNER_BLANK = '..............................';

@@ -18,6 +18,7 @@ import operasionalDistribusiImg from '../assets/operasional_distribusi.jpg';
 import penyaluranSiswaImg from '../assets/penyaluran_siswa.jpg';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import { compressImageToWebP } from '../utils/imageCompressor';
+import { GUEST_READ_ONLY_MESSAGE, isGuestReadOnly, notifyGuestBlocked } from '../utils/guestMode';
 
 export interface MenuSlideItem {
   id: string;
@@ -1070,6 +1071,15 @@ export async function saveWebsiteConfigToCloud(config: WebsiteConfig): Promise<{
   cloudFailed: boolean;
   message: string;
 }> {
+  if (isGuestReadOnly()) {
+    notifyGuestBlocked();
+    return {
+      success: false,
+      isCloudSynced: false,
+      cloudFailed: true,
+      message: GUEST_READ_ONLY_MESSAGE,
+    };
+  }
   // 1. Simpan segera ke localStorage agar UI instan merespons tanpa jeda jaringan
   const updated: WebsiteConfig = {
     ...config,
@@ -1138,6 +1148,17 @@ export async function uploadCmsMedia(
   finalSizeKb: number;
 }> {
   const originalSizeKb = Math.round(file.size / 1024);
+
+  if (isGuestReadOnly()) {
+    notifyGuestBlocked();
+    return {
+      url: '',
+      isCloudStorage: false,
+      warning: GUEST_READ_ONLY_MESSAGE,
+      originalSizeKb,
+      finalSizeKb: 0,
+    };
+  }
 
   // Helper untuk membaca file sebagai Data URL lokal (fallback)
   const readFileAsDataUrl = async (f: File | Blob): Promise<string> => {

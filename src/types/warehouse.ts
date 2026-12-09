@@ -8,7 +8,8 @@ export type UserRole =
   | 'ADMIN'
   | 'KA_SPPG'
   | 'ASLAP'
-  | 'AKUNTAN';
+  | 'AKUNTAN'
+  | 'GUEST';
 
 export interface User {
   id: string;

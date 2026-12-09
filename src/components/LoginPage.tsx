@@ -1,5 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
+import { APP_SETTINGS_CHANGED_EVENT, warehouseDb } from '../db/storage';
+import { supabase, isSupabaseConfigured } from '../lib/supabase';
+import { GUEST_LOGIN_SETTING_KEY } from '../utils/guestMode';
 import logoSppgImg from '../assets/logo sppg.png';
 import { Eye, EyeOff, ArrowLeft, AlertCircle } from 'lucide-react';
 
@@ -13,13 +16,49 @@ const INPUT =
   'block w-full min-h-[44px] px-3.5 text-sm rounded-lg border border-[#d6cfbf] bg-white text-[#141d18] placeholder:text-[#9a9384] focus:outline-none focus:border-[#133d2c] focus:ring-2 focus:ring-[#133d2c]/15';
 
 export const LoginPage: React.FC<LoginPageProps> = ({ onNavigateToLanding }) => {
-  const { login } = useAuth();
+  const { login, loginAsGuest } = useAuth();
 
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [guestLoginEnabled, setGuestLoginEnabled] = useState<boolean | null>(() => {
+    const cached = warehouseDb.getAppSetting<boolean | null>(GUEST_LOGIN_SETTING_KEY, null);
+    if (typeof cached === 'boolean') return cached;
+    return isSupabaseConfigured() ? null : true;
+  });
+
+  useEffect(() => {
+    const syncLocal = () => {
+      const val = warehouseDb.getAppSetting<boolean | null>(GUEST_LOGIN_SETTING_KEY, null);
+      if (typeof val === 'boolean') setGuestLoginEnabled(val);
+    };
+    window.addEventListener(APP_SETTINGS_CHANGED_EVENT, syncLocal);
+
+    let cancelled = false;
+    if (isSupabaseConfigured()) {
+      supabase
+        .from('app_settings')
+        .select('value')
+        .eq('key', GUEST_LOGIN_SETTING_KEY)
+        .maybeSingle()
+        .then(({ data, error }) => {
+          if (cancelled) return;
+          if (!error && data && typeof data.value === 'boolean') {
+            setGuestLoginEnabled(data.value);
+          } else {
+            const cached = warehouseDb.getAppSetting<boolean>(GUEST_LOGIN_SETTING_KEY, true);
+            setGuestLoginEnabled(cached);
+          }
+        });
+    }
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener(APP_SETTINGS_CHANGED_EVENT, syncLocal);
+    };
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -127,7 +166,23 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigateToLanding }) => 
             </button>
           </form>
 
-          <p className="mt-6 text-xs text-[#5d6b62]">Lupa kata sandi? Hubungi Kepala SPPG untuk direset.</p>
+          {guestLoginEnabled === true && (
+            <div className="mt-5 pt-5 border-t border-[#e5dfd2]">
+              <button
+                type="button"
+                onClick={loginAsGuest}
+                disabled={isLoading}
+                className={`w-full min-h-[44px] rounded-lg text-sm font-semibold text-[#133d2c] bg-white hover:bg-[#f2efe8] border border-[#cfc7b4] cursor-pointer disabled:opacity-60 ${FOCUS}`}
+              >
+                Masuk sebagai Tamu (Hanya Baca)
+              </button>
+              <p className="mt-2 text-xs text-[#5d6b62]">
+                Akses semua halaman untuk melihat demo tanpa bisa menambah, mengubah, atau menghapus data.
+              </p>
+            </div>
+          )}
+
+          <p className="mt-5 text-xs text-[#5d6b62]">Lupa kata sandi? Hubungi Kepala SPPG untuk direset.</p>
 
           {onNavigateToLanding && (
             <button

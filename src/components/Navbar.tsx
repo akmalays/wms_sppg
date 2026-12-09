@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth, PermissionAction } from '../context/AuthContext';
 import { UserRole } from '../types/warehouse';
+import { APP_SETTINGS_CHANGED_EVENT, warehouseDb } from '../db/storage';
+import { GUEST_LOGIN_SETTING_KEY } from '../utils/guestMode';
 import { SppgLogo } from './SppgLogo';
 import {
   ChevronDown,
@@ -35,6 +37,7 @@ const ROLE_OPTIONS: { role: UserRole; label: string; shortLabel: string }[] = [
   { role: 'ADMIN', label: 'Admin Gudang', shortLabel: 'Admin' },
   { role: 'ASLAP', label: 'Asisten Lapangan', shortLabel: 'Aslap' },
   { role: 'AKUNTAN', label: 'Akuntan & Kasir', shortLabel: 'Akuntan' },
+  { role: 'GUEST', label: 'Tamu (Hanya Baca)', shortLabel: 'Tamu' },
 ];
 
 interface NavItem {
@@ -103,6 +106,24 @@ export const Navbar: React.FC<NavbarProps> = ({ activeTab, onSelectTab, onViewLa
   const allowed = (item: NavItem) => !item.permission || can(item.permission);
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [guestLoginEnabled, setGuestLoginEnabled] = useState<boolean>(() =>
+    warehouseDb.getAppSetting<boolean>(GUEST_LOGIN_SETTING_KEY, true),
+  );
+
+  useEffect(() => {
+    const syncSetting = () => {
+      setGuestLoginEnabled(warehouseDb.getAppSetting<boolean>(GUEST_LOGIN_SETTING_KEY, true));
+    };
+    window.addEventListener(APP_SETTINGS_CHANGED_EVENT, syncSetting);
+    return () => window.removeEventListener(APP_SETTINGS_CHANGED_EVENT, syncSetting);
+  }, []);
+
+  const handleToggleGuestLogin = () => {
+    if (currentUser.role !== 'SUPERADMIN') return;
+    const next = !guestLoginEnabled;
+    setGuestLoginEnabled(next);
+    warehouseDb.saveAppSetting(GUEST_LOGIN_SETTING_KEY, next, currentUser);
+  };
 
   // Close menus on outside click or Escape. Each menu wraps itself in [data-menu].
   useEffect(() => {
@@ -292,6 +313,37 @@ export const Navbar: React.FC<NavbarProps> = ({ activeTab, onSelectTab, onViewLa
                     </button>
                   )}
                 </div>
+
+                {currentUser.role === 'SUPERADMIN' && (
+                  <div className="py-1.5 px-3.5 border-t border-slate-100">
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={guestLoginEnabled}
+                      onClick={handleToggleGuestLogin}
+                      className={`w-full flex items-center justify-between gap-3 py-1.5 text-left rounded-lg cursor-pointer min-h-[40px] ${FOCUS}`}
+                    >
+                      <span className="min-w-0">
+                        <span className="block text-xs font-medium text-slate-800">Tombol Tamu di Login</span>
+                        <span className="block text-[11px] text-slate-500">
+                          {guestLoginEnabled ? 'Aktif (masuk demo tanpa login)' : 'Nonaktif (disembunyikan)'}
+                        </span>
+                      </span>
+                      <span
+                        aria-hidden="true"
+                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                          guestLoginEnabled ? 'bg-emerald-700' : 'bg-slate-300'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform ${
+                            guestLoginEnabled ? 'translate-x-[18px]' : 'translate-x-1'
+                          }`}
+                        />
+                      </span>
+                    </button>
+                  </div>
+                )}
 
                 {DEMO_TOOLS_ENABLED && (
                   <div className="py-1 border-t border-slate-100">

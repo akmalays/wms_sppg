@@ -19,6 +19,7 @@ export const ROLE_INFO: Record<UserRole, { label: string; desc: string }> = {
   ADMIN: { label: 'Admin Gudang', desc: 'Barang, supplier, barang masuk, stok, dan barang keluar.' },
   ASLAP: { label: 'Asisten Lapangan', desc: 'Barang masuk, opname, aset dapur, barang keluar.' },
   AKUNTAN: { label: 'Akuntan', desc: 'Penerimaan, setujui opname, supplier, dan laporan.' },
+  GUEST: { label: 'Tamu (Hanya Baca)', desc: 'Melihat semua halaman tanpa bisa menambah, mengubah, atau menghapus data.' },
 };
 
 const ROLES = Object.keys(ROLE_INFO) as UserRole[];

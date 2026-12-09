@@ -33,6 +33,7 @@ import { ScanResultModule } from './components/ScanResultModule';
 import { QrScannerDialog } from './components/common/QrScannerDialog';
 import { SCAN_PATH, ScanTarget, scanTargetFromLocation, isWasteEntryTarget, isNonFoodIssueTarget, poIdFromScanTarget } from './utils/scanCode';
 import { enablePwa, PWA_UPDATED_EVENT } from './utils/pwa';
+import { GUEST_BLOCKED_EVENT, GUEST_READ_ONLY_MESSAGE, isGuestReadOnlyError, notifyGuestBlocked } from './utils/guestMode';
 
 export type AppRouteType = 'DASHBOARD' | 'MENU_TODAY' | 'LANDING';
 
@@ -72,8 +73,37 @@ export const getAppRoute = (): AppRouteType => {
 };
 
 const MainLayout: React.FC = () => {
-  const { currentUser, isAuthenticated } = useAuth();
+  const { currentUser, isAuthenticated, isGuest, logout } = useAuth();
   const toast = useToast();
+
+  // Tampilkan notifikasi ramah saat Mode Tamu mencoba aksi ubah/simpan/hapus,
+  // dan tangkap GuestReadOnlyError agar klik pada modul mana pun tidak memunculkan error kasar.
+  React.useEffect(() => {
+    const onGuestBlocked = (e: Event) => {
+      const msg = (e as CustomEvent<string>).detail || GUEST_READ_ONLY_MESSAGE;
+      toast.info(msg, 'Mode Tamu');
+    };
+    const onWindowError = (e: ErrorEvent) => {
+      if (isGuestReadOnlyError(e.error) || e.message?.includes(GUEST_READ_ONLY_MESSAGE)) {
+        e.preventDefault();
+        notifyGuestBlocked();
+      }
+    };
+    const onUnhandledRejection = (e: PromiseRejectionEvent) => {
+      if (isGuestReadOnlyError(e.reason)) {
+        e.preventDefault();
+        notifyGuestBlocked();
+      }
+    };
+    window.addEventListener(GUEST_BLOCKED_EVENT, onGuestBlocked);
+    window.addEventListener('error', onWindowError);
+    window.addEventListener('unhandledrejection', onUnhandledRejection);
+    return () => {
+      window.removeEventListener(GUEST_BLOCKED_EVENT, onGuestBlocked);
+      window.removeEventListener('error', onWindowError);
+      window.removeEventListener('unhandledrejection', onUnhandledRejection);
+    };
+  }, [toast]);
   const [isDesktop, setIsDesktop] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.matchMedia('(min-width: 1024px)').matches : true
   );
@@ -306,6 +336,25 @@ const MainLayout: React.FC = () => {
         onViewLanding={navigateToHome}
         onOpenScanner={() => setIsScannerOpen(true)}
       />
+      {isGuest && (
+        <div
+          role="status"
+          className="print:hidden bg-amber-50 border-b border-amber-200 text-amber-950 text-xs"
+        >
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-2 flex flex-wrap items-center justify-between gap-2">
+            <span>
+              <strong className="font-semibold">Mode Tamu (Hanya Baca)</strong> · Anda dapat membuka seluruh halaman tanpa bisa mengubah data.
+            </span>
+            <button
+              type="button"
+              onClick={logout}
+              className="text-xs font-semibold text-amber-900 hover:text-amber-950 underline cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+            >
+              Keluar mode tamu
+            </button>
+          </div>
+        </div>
+      )}
       {isScannerOpen && (
         <QrScannerDialog hint="Arahkan ke QR pada label barang, plakat rak, tag, atau aset." onResult={openScanResult} onClose={() => setIsScannerOpen(false)} />
       )}

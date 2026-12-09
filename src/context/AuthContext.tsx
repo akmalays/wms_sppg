@@ -2,12 +2,20 @@ import React, { createContext, useContext, useState, useEffect } from 'react';
 import { User, UserRole } from '../types/warehouse';
 import { INITIAL_USERS, warehouseDb } from '../db/storage';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
+import {
+  GUEST_READ_ONLY_MESSAGE,
+  GUEST_USER,
+  GUEST_USER_ID,
+  setGuestReadOnly,
+} from '../utils/guestMode';
 
 interface AuthContextType {
   currentUser: User;
   isAuthenticated: boolean;
+  isGuest: boolean;
   availableUsers: User[];
   login: (email: string, password?: string) => Promise<{ success: boolean; error?: string }>;
+  loginAsGuest: () => void;
   loginAsUser: (userId: string) => void;
   logout: () => void;
   switchUser: (userId: string) => void;
@@ -78,6 +86,8 @@ const ROLE_PERMISSIONS: Record<UserRole, PermissionAction[]> = {
     'MANAGE_SUPPLIERS',
     'VIEW_AUDIT',
   ],
+  // Tamu (Demo): dapat melihat semua halaman termasuk Riwayat Aktivitas, tanpa izin ubah apa pun.
+  GUEST: ['VIEW_AUDIT'],
 };
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -88,6 +98,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [currentUser, setCurrentUser] = useState<User>(() => {
     const allUsers = warehouseDb.getUsers();
     const saved = localStorage.getItem('sppg_active_user_id');
+    const savedRole = localStorage.getItem('sppg_active_user_role') as UserRole | null;
+
+    if (saved === GUEST_USER_ID || savedRole === 'GUEST') {
+      return {
+        ...GUEST_USER,
+        id: saved || GUEST_USER_ID,
+        name: localStorage.getItem('sppg_active_user_name') || GUEST_USER.name,
+      };
+    }
 
     // Akun lokal: nama dan peran selalu dari data akun. Peran di localStorage tidak dipercaya,
     // karena bisa diubah siapa pun lewat DevTools browser.
@@ -100,7 +119,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         id: saved,
         email: '',
         name: localStorage.getItem('sppg_active_user_name') || 'Petugas',
-        role: (localStorage.getItem('sppg_active_user_role') as UserRole) || 'ASLAP',
+        role: savedRole || 'ASLAP',
       };
     }
 
@@ -110,6 +129,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
     return localStorage.getItem('sppg_is_authenticated') === 'true';
   });
+
+  const isGuest = isAuthenticated && currentUser.role === 'GUEST';
+
+  useEffect(() => {
+    setGuestReadOnly(isGuest);
+  }, [isGuest]);
 
   const login = async (email: string, password?: string): Promise<{ success: boolean; error?: string }> => {
     const cleanEmail = email.trim().toLowerCase();
@@ -133,17 +158,28 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           // Akun petugas yang sudah ada (USR-xxx) dipakai sebagai identitas, supaya riwayat,
           // tautan karyawan, dan pemulihan sesi tetap cocok. Peran mengikuti profil di Supabase.
           const localUser = warehouseDb.getUsers().find(u => u.email.toLowerCase() === cleanEmail);
-          const role = (profile?.role || localUser?.role || 'ASLAP') as UserRole;
-          const authenticatedUser: User = localUser
-            ? { ...localUser, role, avatarUrl: profile?.avatar_url || localUser.avatarUrl }
-            : {
-                id: data.user.id,
-                email: data.user.email || cleanEmail,
-                name: profile?.name || data.user.user_metadata?.name || cleanEmail.split('@')[0],
-                role,
-                avatarUrl: profile?.avatar_url,
-              };
+          const metaRole = data.user.user_metadata?.role as UserRole | undefined;
+          const role = (profile?.role || metaRole || localUser?.role || 'ASLAP') as UserRole;
+          const authenticatedUser: User =
+            role === 'GUEST'
+              ? {
+                  id: data.user.id,
+                  email: data.user.email || cleanEmail,
+                  name: profile?.name || data.user.user_metadata?.name || GUEST_USER.name,
+                  role: 'GUEST',
+                  avatarUrl: profile?.avatar_url,
+                }
+              : localUser
+              ? { ...localUser, role, avatarUrl: profile?.avatar_url || localUser.avatarUrl }
+              : {
+                  id: data.user.id,
+                  email: data.user.email || cleanEmail,
+                  name: profile?.name || data.user.user_metadata?.name || cleanEmail.split('@')[0],
+                  role,
+                  avatarUrl: profile?.avatar_url,
+                };
 
+          setGuestReadOnly(authenticatedUser.role === 'GUEST');
           setCurrentUser(authenticatedUser);
           setIsAuthenticated(true);
           localStorage.setItem('sppg_active_user_id', authenticatedUser.id);
@@ -160,6 +196,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // 2. Stored / local users validation
     const verification = warehouseDb.verifyUserCredentials(cleanEmail, password || '');
     if (verification.valid && verification.user) {
+      setGuestReadOnly(verification.user.role === 'GUEST');
       setCurrentUser(verification.user);
       setIsAuthenticated(true);
       localStorage.setItem('sppg_active_user_id', verification.user.id);
@@ -182,12 +219,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   };
 
+  const loginAsGuest = () => {
+    setGuestReadOnly(true);
+    setCurrentUser(GUEST_USER);
+    setIsAuthenticated(true);
+    localStorage.setItem('sppg_active_user_id', GUEST_USER.id);
+    localStorage.setItem('sppg_active_user_name', GUEST_USER.name);
+    localStorage.setItem('sppg_active_user_role', 'GUEST');
+    localStorage.setItem('sppg_is_authenticated', 'true');
+  };
+
   const loginAsUser = (userId: string) => {
     const user = availableUsers.find(u => u.id === userId);
     if (user) {
+      setGuestReadOnly(user.role === 'GUEST');
       setCurrentUser(user);
       setIsAuthenticated(true);
       localStorage.setItem('sppg_active_user_id', user.id);
+      localStorage.setItem('sppg_active_user_role', user.role);
       localStorage.setItem('sppg_is_authenticated', 'true');
     }
   };
@@ -262,13 +311,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         // ignore
       }
     }
+    setGuestReadOnly(false);
     setIsAuthenticated(false);
     localStorage.removeItem('sppg_is_authenticated');
+    if (localStorage.getItem('sppg_active_user_role') === 'GUEST') {
+      localStorage.removeItem('sppg_active_user_role');
+      localStorage.removeItem('sppg_active_user_id');
+      localStorage.removeItem('sppg_active_user_name');
+    }
   };
 
   const switchUser = (roleOrUserId: string) => {
+    if (roleOrUserId === 'GUEST' || roleOrUserId === GUEST_USER_ID) {
+      loginAsGuest();
+      return;
+    }
     const user = availableUsers.find(u => u.id === roleOrUserId || u.role === roleOrUserId);
     if (user) {
+      setGuestReadOnly(user.role === 'GUEST');
       setCurrentUser(user);
       setIsAuthenticated(true);
       localStorage.setItem('sppg_active_user_id', user.id);
@@ -284,6 +344,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     currentPassword?: string;
     password?: string;
   }): Promise<{ success: boolean; error?: string }> => {
+    if (currentUser.role === 'GUEST') {
+      return { success: false, error: GUEST_READ_ONLY_MESSAGE };
+    }
     try {
       const newName = updatedData.name !== undefined ? updatedData.name.trim() : currentUser.name;
       if (!newName) {
@@ -341,8 +404,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       value={{
         currentUser,
         isAuthenticated,
+        isGuest,
         availableUsers,
         login,
+        loginAsGuest,
         loginAsUser,
         logout,
         switchUser,
