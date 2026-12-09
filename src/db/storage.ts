@@ -2536,7 +2536,7 @@ class WarehouseDatabase {
           userId: row.user_id,
           userName: row.user_name,
           userRole: row.user_role,
-          balanceAfter: Number(row.balance_after),
+          balanceAfter: row.balance_after !== null && row.balance_after !== undefined ? Number(row.balance_after) : Number.NaN,
           notes: row.notes || undefined,
         }));
       }
@@ -2895,9 +2895,9 @@ class WarehouseDatabase {
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'receiving_documents' }, () => this.refreshReceivings())
       .on('postgres_changes', { event: '*', schema: 'public', table: 'inventory_transactions' }, (payload) => {
-        if (payload.eventType === 'INSERT') {
-          const row = payload.new;
-          const newTx: InventoryTransaction = {
+        if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
+          const row = payload.new as any;
+          const mappedTx: InventoryTransaction = {
             id: row.id,
             timestamp: row.timestamp ? localTimestamp(new Date(row.timestamp)) : '',
             itemId: row.item_id,
@@ -2912,13 +2912,22 @@ class WarehouseDatabase {
             userId: row.user_id,
             userName: row.user_name,
             userRole: row.user_role,
-            balanceAfter: Number(row.balance_after),
+            balanceAfter: row.balance_after !== null && row.balance_after !== undefined ? Number(row.balance_after) : Number.NaN,
             notes: row.notes || undefined,
           };
-          if (!this.transactions.some(t => t.id === newTx.id)) {
-            this.transactions.unshift(newTx);
+          const existingIdx = this.transactions.findIndex(t => t.id === mappedTx.id);
+          if (existingIdx >= 0) {
+            this.transactions[existingIdx] = mappedTx;
+          } else {
+            this.transactions.unshift(mappedTx);
           }
           this.notifyAllChanged();
+        } else if (payload.eventType === 'DELETE') {
+          const deletedId = (payload.old as any)?.id;
+          if (deletedId) {
+            this.transactions = this.transactions.filter(t => t.id !== deletedId);
+            this.notifyAllChanged();
+          }
         }
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'employees' }, () => this.refreshSyncedTables())
@@ -3028,6 +3037,42 @@ class WarehouseDatabase {
 
   public getTransactions(): InventoryTransaction[] {
     return [...this.transactions].sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+  }
+
+  /**
+   * Ambil seluruh riwayat transaksi satu barang langsung dari Supabase tanpa terkena batas
+   * 500 baris global saat pemuatan awal, lalu gabungkan dengan transaksi lokal yang belum tersinkron.
+   */
+  public async fetchItemTransactionsFromCloud(itemId: string): Promise<InventoryTransaction[] | null> {
+    if (!isSupabaseConfigured() || !itemId) return null;
+    try {
+      const { data, error } = await supabase
+        .from('inventory_transactions')
+        .select('*')
+        .eq('item_id', itemId)
+        .order('timestamp', { ascending: false });
+      if (error || !data) return null;
+      return data.map((row: any) => ({
+        id: row.id,
+        timestamp: row.timestamp ? localTimestamp(new Date(row.timestamp)) : '',
+        itemId: row.item_id,
+        itemName: row.item_name,
+        itemType: row.item_type,
+        category: row.category,
+        location: row.location_id,
+        quantity: Number(row.quantity),
+        unit: row.unit,
+        transactionType: row.transaction_type,
+        referenceDocument: row.reference_document,
+        userId: row.user_id,
+        userName: row.user_name,
+        userRole: row.user_role,
+        balanceAfter: row.balance_after !== null && row.balance_after !== undefined ? Number(row.balance_after) : Number.NaN,
+        notes: row.notes || undefined,
+      }));
+    } catch {
+      return null;
+    }
   }
 
   public getOpnames(): StockOpnameSession[] {

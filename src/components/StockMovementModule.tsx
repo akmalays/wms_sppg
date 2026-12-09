@@ -160,7 +160,7 @@ export const StockMovementModule: React.FC = () => {
                         <span className="text-[11px] text-slate-500 font-normal">{tx.unit}</span>
                       </td>
                       <td className="py-3 px-4 text-right font-mono font-semibold text-slate-800">
-                        {tx.balanceAfter} {tx.unit}
+                        {Number.isFinite(tx.balanceAfter) ? `${tx.balanceAfter} ${tx.unit}` : '-'}
                       </td>
                       <td className="py-3 px-4">
                         <button

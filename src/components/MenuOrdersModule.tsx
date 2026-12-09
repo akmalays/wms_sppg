@@ -48,12 +48,13 @@ import {PoEditModal} from "./PoEditModal";
 import {PoWhatsappPasteModal, WaImportedPoRow} from "./PoWhatsappPasteModal";
 import { DocSignatureToggle, OfficerSignatureImg } from './common/OfficerSignatureImg';
 import { ActiveDaysIncentivePanel } from './ActiveDaysIncentivePanel';
+import { MenuArchivePanel } from './MenuArchivePanel';
 import {handleGridKeyDown} from "../utils/gridNav";
 
 const PO_UNIT_OPTIONS = ["Kg", "Gram", "Liter", "Pcs", "Pack", "Dus", "Ikat", "Butir", "Roll", "Botol", "Jerigen", "Pouch", "Rim"];
 
 type PeriodType = "WEEKLY" | "MONTHLY" | "DAILY" | "ALL" | "PRESET_SAMPLE";
-type SubTabType = "MENU_ORDERS" | "BENEFICIARIES" | "DELIVERY_NOTES" | "MASTER_BENEFICIARIES";
+type SubTabType = "MENU_ORDERS" | "GALLERY_NUTRITION" | "BENEFICIARIES" | "DELIVERY_NOTES" | "MASTER_BENEFICIARIES";
 
 const DEFAULT_MENU_PRICE_MAP: Record<string, number> = {
   beras: 14500,
@@ -2725,9 +2726,10 @@ export const MenuOrdersModule: React.FC<MenuOrdersModuleProps> = ({onNavigate, o
           </div>
         </div>
 
-        <div role="tablist" aria-label="Bagian halaman menu" className="grid grid-cols-2 sm:flex gap-1 p-1 bg-slate-100 rounded-lg text-xs sm:w-fit">
+        <div role="tablist" aria-label="Bagian halaman menu" className="grid grid-cols-2 sm:flex sm:flex-wrap gap-1 p-1 bg-slate-100 rounded-lg text-xs sm:w-fit">
           {([
             {id: "MENU_ORDERS", label: "Menu & PO"},
+            {id: "GALLERY_NUTRITION", label: "Galeri & Gizi"},
             {id: "BENEFICIARIES", label: "Porsi per Sekolah"},
             {id: "DELIVERY_NOTES", label: "Surat Jalan"},
             {id: "MASTER_BENEFICIARIES", label: `Data Sekolah (${beneficiaries.length})`},
@@ -3333,6 +3335,19 @@ export const MenuOrdersModule: React.FC<MenuOrdersModuleProps> = ({onNavigate, o
             </div>
           )}
         </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* TAB GALERI FOTO MENU & KANDUNGAN GIZI                                     */}
+      {/* ========================================================================= */}
+      {activeSubTab === "GALLERY_NUTRITION" && (
+        <MenuArchivePanel
+          orders={orders}
+          recapVersion={recapVersion}
+          currentUser={currentUser}
+          onSaved={refreshOrders}
+          onOpenPoster={onNavigate ? () => onNavigate("menu_print") : undefined}
+        />
       )}
 
       {/* ========================================================================= */}
