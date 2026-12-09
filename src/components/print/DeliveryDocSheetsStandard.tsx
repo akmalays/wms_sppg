@@ -1,5 +1,6 @@
 import React from 'react';
 import { DeliveryClassRow, SheetProps } from './DeliveryDocSheets';
+import { DotHeaderBar, DotTd, DotTh } from './PrintDotFill';
 
 // Format standar dokumen pengiriman: isi sama dengan format kertas lama (DeliveryDocSheets.tsx),
 // wording dirapikan dan tata letak dibuat seragam. Format lama tetap bisa dipilih di modal cetak.
@@ -48,9 +49,9 @@ const InfoTable: React.FC<{ rows: [string, React.ReactNode, string, React.ReactN
     <tbody>
       {rows.map(([l1, v1, l2, v2]) => (
         <tr key={l1}>
-          <td className={`${CELL} ${LABEL} w-28 print:w-24`}>{l1}</td>
+          <DotTd className={`${CELL} font-semibold w-28 print:w-24`}>{l1}</DotTd>
           <td className={`${CELL} font-semibold`}>{v1}</td>
-          <td className={`${CELL} ${LABEL} w-28 print:w-24`}>{l2}</td>
+          <DotTd className={`${CELL} font-semibold w-28 print:w-24`}>{l2}</DotTd>
           <td className={`${CELL} font-semibold`}>{v2}</td>
         </tr>
       ))}
@@ -91,17 +92,17 @@ export const SuratJalanSheetStandard: React.FC<SheetProps & { docNo: string; del
     />
 
     <table className="w-full border-collapse border border-slate-700 mb-2 print:mb-1 text-[11px] print:text-[9.5px]">
-      <thead className="bg-slate-100">
+      <thead>
         <tr className="text-center font-semibold">
-          <th rowSpan={2} className={`${CELL} w-9`}>No</th>
-          <th rowSpan={2} className={CELL}>Kelas / Kelompok</th>
-          <th rowSpan={2} className={`${CELL} w-20`}>Jumlah Porsi</th>
-          <th colSpan={2} className={CELL}>Jumlah Alat Makan</th>
-          <th rowSpan={2} className={`${CELL} w-32`}>Keterangan</th>
+          <DotTh rowSpan={2} className={`${CELL} w-9`}>No</DotTh>
+          <DotTh rowSpan={2} className={CELL}>Kelas / Kelompok</DotTh>
+          <DotTh rowSpan={2} className={`${CELL} w-20`}>Jumlah Porsi</DotTh>
+          <DotTh colSpan={2} className={CELL}>Jumlah Alat Makan</DotTh>
+          <DotTh rowSpan={2} className={`${CELL} w-32`}>Keterangan</DotTh>
         </tr>
         <tr className="text-center font-semibold">
-          <th className={`${CELL} w-24`}>Saat dikirim</th>
-          <th className={`${CELL} w-24`}>Saat kembali</th>
+          <DotTh className={`${CELL} w-24`}>Saat dikirim</DotTh>
+          <DotTh className={`${CELL} w-24`}>Saat kembali</DotTh>
         </tr>
       </thead>
       <tbody>
@@ -115,12 +116,12 @@ export const SuratJalanSheetStandard: React.FC<SheetProps & { docNo: string; del
             <td className={CELL}></td>
           </tr>
         ))}
-        <tr className="h-8 print:h-5.5 font-bold bg-slate-50">
-          <td colSpan={2} className={`${CELL} text-right`}>Total</td>
-          <td className={`${CELL} text-center`}>{totalPortions > 0 ? totalPortions.toLocaleString('id-ID') : ''}</td>
-          <td className={CELL}></td>
-          <td className={CELL}></td>
-          <td className={CELL}></td>
+        <tr className="h-8 print:h-5.5 font-bold">
+          <DotTd colSpan={2} className={`${CELL} text-right`}>Total</DotTd>
+          <DotTd className={`${CELL} text-center`}>{totalPortions > 0 ? totalPortions.toLocaleString('id-ID') : ''}</DotTd>
+          <DotTd className={CELL} />
+          <DotTd className={CELL} />
+          <DotTd className={CELL} />
         </tr>
       </tbody>
     </table>
@@ -143,7 +144,7 @@ export const SuratJalanSheetStandard: React.FC<SheetProps & { docNo: string; del
 // ---------------------------------------------------------------------------
 const PartyBox: React.FC<{ title: string; party: string; rows: [string, React.ReactNode][] }> = ({ title, party, rows }) => (
   <div className="border border-slate-700 text-[10.5px] print:text-[9px]">
-    <div className="bg-slate-100 border-b border-slate-700 px-2 py-0.5 font-semibold">{title}</div>
+    <DotHeaderBar className="border-b border-slate-700 px-2 py-0.5">{title}</DotHeaderBar>
     <div className="px-2 py-1 print:py-0.5 space-y-0.5">
       <div className="font-semibold">{party}</div>
       {rows.map(([label, value]) => (
@@ -267,15 +268,15 @@ export const UjiHedonikSheetStandard: React.FC<SheetProps> = ({ school, longDate
     </div>
 
     <table className="w-full border-collapse border border-slate-700 mb-3 print:mb-1.5 text-[11px] print:text-[9.5px]">
-      <thead className="bg-slate-100">
+      <thead>
         <tr className="text-center font-semibold">
-          <th rowSpan={2} className={`${CELL} w-14`}>Kode</th>
-          <th rowSpan={2} className={`${CELL} text-left`}>Jenis sampel</th>
-          <th colSpan={4} className={CELL}>Penilaian (1–5)</th>
+          <DotTh rowSpan={2} className={`${CELL} w-14`}>Kode</DotTh>
+          <DotTh rowSpan={2} className={`${CELL} text-left`}>Jenis sampel</DotTh>
+          <DotTh colSpan={4} className={CELL}>Penilaian (1–5)</DotTh>
         </tr>
         <tr className="text-center font-semibold">
           {PARAMS.map(p => (
-            <th key={p} className={`${CELL} w-20`}>{p}</th>
+            <DotTh key={p} className={`${CELL} w-20`}>{p}</DotTh>
           ))}
         </tr>
       </thead>

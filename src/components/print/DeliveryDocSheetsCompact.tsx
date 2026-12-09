@@ -1,6 +1,7 @@
 import React from 'react';
 import { DeliveryClassRow, SheetProps } from './DeliveryDocSheets';
 import { QrSvg } from '../common/QrSvg';
+import { DotHeaderBar, DotTd, DotTh } from './PrintDotFill';
 
 // Format ringkas dokumen pengiriman: 2 halaman per sekolah (cukup 1 kertas bila dicetak bolak-balik).
 // Halaman 1 menggabungkan Surat Jalan dan Berita Acara Serah Terima: keduanya ditandatangani driver dan PIC
@@ -43,7 +44,7 @@ const HandoverBox: React.FC<{ title: string; children: React.ReactNode; from: Re
   to,
 }) => (
   <div className="border border-slate-700 flex flex-col">
-    <div className="bg-slate-100 border-b border-slate-700 px-2 py-1 font-semibold">{title}</div>
+    <DotHeaderBar className="border-b border-slate-700 px-2 py-1 text-center">{title}</DotHeaderBar>
     <div className="px-2 py-1.5 space-y-1.5">{children}</div>
     {/* Ruang tanda tangan basah memanjang mengikuti sisa halaman */}
     <div className="grid grid-cols-2 gap-2 px-2 pb-2 pt-2 flex-1">
@@ -104,15 +105,15 @@ export const SuratJalanBastSheetCompact: React.FC<
       <table className={`w-full border-collapse border border-slate-700 ${gap}`}>
         <tbody>
           <tr>
-            <td className={`${CELL} ${LABEL} w-24`}>Kepada</td>
+            <DotTd className={`${CELL} font-semibold w-24`}>Kepada</DotTd>
             <td className={`${CELL} font-semibold`}>{school.schoolName}</td>
-            <td className={`${CELL} ${LABEL} w-24`}>Hari, tanggal</td>
+            <DotTd className={`${CELL} font-semibold w-24`}>Hari, tanggal</DotTd>
             <td className={`${CELL} font-semibold`}>{longDate}</td>
           </tr>
           <tr>
-            <td className={`${CELL} ${LABEL}`}>Driver</td>
+            <DotTd className={`${CELL} font-semibold`}>Driver</DotTd>
             <td className={`${CELL} font-semibold`}>{officers.driverName || <Dots w="w-36" />}</td>
-            <td className={`${CELL} ${LABEL}`}>Waktu kirim</td>
+            <DotTd className={`${CELL} font-semibold`}>Waktu kirim</DotTd>
             <td className={`${CELL} font-semibold`}>
               {deliveryTime ? `${deliveryTime.replace(/\s*WIB\s*$/i, '')} WIB` : <><Dots w="w-14" /> WIB</>}
             </td>
@@ -121,17 +122,17 @@ export const SuratJalanBastSheetCompact: React.FC<
       </table>
 
       <table className={`w-full border-collapse border border-slate-700 ${gap}`}>
-        <thead className="bg-slate-100">
+        <thead>
           <tr className="text-center font-semibold">
-            <th rowSpan={2} className={`${CELL} w-8`}>No</th>
-            <th rowSpan={2} className={CELL}>Kelas / Kelompok</th>
-            <th rowSpan={2} className={`${CELL} w-20`}>Jumlah porsi</th>
-            <th colSpan={2} className={CELL}>Jumlah alat makan</th>
-            <th rowSpan={2} className={`${CELL} w-32`}>Keterangan</th>
+            <DotTh rowSpan={2} className={`${CELL} w-8`}>No</DotTh>
+            <DotTh rowSpan={2} className={CELL}>Kelas / Kelompok</DotTh>
+            <DotTh rowSpan={2} className={`${CELL} w-20`}>Jumlah porsi</DotTh>
+            <DotTh colSpan={2} className={CELL}>Jumlah alat makan</DotTh>
+            <DotTh rowSpan={2} className={`${CELL} w-32`}>Keterangan</DotTh>
           </tr>
           <tr className="text-center font-semibold">
-            <th className={`${CELL} w-20`}>Saat dikirim</th>
-            <th className={`${CELL} w-20`}>Saat kembali</th>
+            <DotTh className={`${CELL} w-20`}>Saat dikirim</DotTh>
+            <DotTh className={`${CELL} w-20`}>Saat kembali</DotTh>
           </tr>
         </thead>
         <tbody>
@@ -145,12 +146,12 @@ export const SuratJalanBastSheetCompact: React.FC<
               <td className={rowCell}></td>
             </tr>
           ))}
-          <tr className="font-bold bg-slate-50" style={{ height: rowHeight }}>
-            <td colSpan={2} className={`${rowCell} text-right`}>Total</td>
-            <td className={`${rowCell} text-center`}>{total}</td>
-            <td className={rowCell}></td>
-            <td className={rowCell}></td>
-            <td className={rowCell}></td>
+          <tr className="font-bold" style={{ height: rowHeight }}>
+            <DotTd colSpan={2} className={`${rowCell} text-right`}>Total</DotTd>
+            <DotTd className={`${rowCell} text-center`}>{total}</DotTd>
+            <DotTd className={rowCell} />
+            <DotTd className={rowCell} />
+            <DotTd className={rowCell} />
           </tr>
         </tbody>
       </table>
