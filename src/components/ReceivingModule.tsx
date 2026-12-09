@@ -21,6 +21,7 @@ import {
   Search,
   FileText,
   AlertCircle,
+  AlertTriangle,
   Eye,
   ArrowLeft,
   TableProperties,
@@ -72,7 +73,47 @@ import { placeNewItem, PACKAGING_NAME_PATTERN, PPE_NAME_PATTERN } from '../utils
 import { isAwaitingDelivery, isOrderedPurchaseOrder, isRestockPurchaseOrder } from '../utils/poSupplier';
 import { useConfirm } from '../context/ConfirmContext';
 import { localDateIso } from '../utils/localDate';
-import { isCountableUnit, normalizeQtyForUnit } from '../utils/unitConversion';
+import { convertQty, isCountableUnit, normalizeQtyForUnit, unitKey } from '../utils/unitConversion';
+
+const RECEIVING_UNIT_OPTIONS = [
+  'Kg',
+  'Gram',
+  'Liter',
+  'ml',
+  'Pcs',
+  'Pack',
+  'Dus',
+  'Ikat',
+  'Botol',
+  'Bungkus',
+  'Krat',
+  'Sak',
+  'Tray',
+  'Kaleng',
+  'Jerigen',
+  'Tabung',
+  'Galon',
+  'Papan',
+  'Lembar',
+  'Sachet',
+  'Pouch',
+  'Unit',
+  'Set',
+] as const;
+
+function buildUnitOptions(currentUnit?: string, masterUnit?: string): string[] {
+  const list: string[] = [...RECEIVING_UNIT_OPTIONS];
+  const addIfMissing = (u?: string) => {
+    const clean = (u || '').trim();
+    if (!clean) return;
+    if (!list.some(opt => opt.toLowerCase() === clean.toLowerCase())) {
+      list.unshift(clean);
+    }
+  };
+  addIfMissing(masterUnit);
+  addIfMissing(currentUnit);
+  return list;
+}
 import { suggestDryLocation } from '../utils/warehouseRacks';
 import { EXTRA_COST_CATEGORY, EXTRA_COST_NOTE, EXTRA_COST_UNIT, ExtraCost, extraCostToPoItem, filledExtraCosts, isExtraCostExpense, sumExtraCosts, unpricedExtraCosts } from '../utils/extraCosts';
 import { ExtraCostsEditor } from './common/ExtraCostsEditor';
@@ -138,6 +179,7 @@ export interface UnifiedRecord {
   category: string;
   displayCategory: InputCategoryType | string;
   itemName: string;
+  itemId?: string;
   quantity: string | number;
   unit: string;
   unitPrice: number;
@@ -273,6 +315,30 @@ export const ReceivingModule: React.FC<ReceivingModuleProps> = ({ onNavigate, on
   const getItemReference = useMemo(() => buildItemReference(items, expenses), [items, expenses]);
   const purchaseOrders = useMemo(() => warehouseDb.getPurchaseOrders(), [dataVersion]);
   const poReceivingDrafts = useMemo(() => warehouseDb.getPoReceivingDrafts(), [dataVersion]);
+
+  const itemByIdMap = useMemo(() => new Map(items.map(i => [i.id, i])), [items]);
+  const itemByNameMap = useMemo(
+    () => new Map(items.map(i => [i.name.trim().toLowerCase(), i])),
+    [items]
+  );
+
+  // Deteksi perbedaan satuan antara catatan penerimaan dan satuan dasar di Master Barang
+  // (mis. Santan di stok memakai Pcs, tapi saat diterima tercatat Liter).
+  const getRecordUnitInfo = (r: UnifiedRecord) => {
+    const masterItem =
+      (r.itemId ? itemByIdMap.get(r.itemId) : undefined) ||
+      itemByNameMap.get(r.itemName.trim().toLowerCase());
+    const masterUnit = masterItem?.baseUnit;
+    const isIncompatible = Boolean(masterUnit && convertQty(1, r.unit, masterUnit) === null);
+    const isDifferentUnit = Boolean(masterUnit && unitKey(r.unit) !== unitKey(masterUnit));
+    const postedStockQty =
+      r.source === 'DELIVERY_ORDER' && r.rawDoc && masterItem
+        ? warehouseDb.getReceivingLineStockQty(r.rawDoc.id, masterItem.id)
+        : null;
+    const missingStock = r.source === 'DELIVERY_ORDER' && Boolean(masterItem) && postedStockQty === null;
+    const hasWarning = isIncompatible || (isDifferentUnit && missingStock);
+    return { masterItem, masterUnit, isIncompatible, isDifferentUnit, postedStockQty, missingStock, hasWarning };
+  };
 
   // Sinkronisasi realtime otomatis saat ada perubahan di database Supabase Cloud
   useEffect(() => {
@@ -899,8 +965,16 @@ export const ReceivingModule: React.FC<ReceivingModuleProps> = ({ onNavigate, on
     }
   };
 
-  // Betulkan jumlah dan/atau tanggal barang yang sudah diterima: stok, belanja tertaut, mutasi, dan notanya ikut disesuaikan.
-  const [qtyEdit, setQtyEdit] = useState<{ record: UnifiedRecord; value: string; date: string; originalDate: string } | null>(null);
+  // Betulkan jumlah, satuan, dan/atau tanggal barang yang sudah diterima: stok, belanja tertaut, mutasi, dan notanya ikut disesuaikan.
+  const [qtyEdit, setQtyEdit] = useState<{
+    record: UnifiedRecord;
+    value: string;
+    unit: string;
+    originalUnit: string;
+    stockQtyValue: string;
+    date: string;
+    originalDate: string;
+  } | null>(null);
   const [qtyEditError, setQtyEditError] = useState('');
   const parseQtyInput = (v: string) => parseFloat(v.replace(',', '.'));
   const toIsoDateInput = (dateStr?: string): string => {
@@ -915,7 +989,17 @@ export const ReceivingModule: React.FC<ReceivingModuleProps> = ({ onNavigate, on
     const isoDate = toIsoDateInput(r.date);
     const parsedOldQty = parseQtyInput(String(r.quantity));
     const initialQty = Number.isFinite(parsedOldQty) && parsedOldQty > 0 ? String(parsedOldQty) : '';
-    setQtyEdit({ record: r, value: initialQty, date: isoDate, originalDate: isoDate });
+    const unitInfo = getRecordUnitInfo(r);
+    setQtyEdit({
+      record: r,
+      value: initialQty,
+      unit: r.unit,
+      originalUnit: r.unit,
+      stockQtyValue:
+        unitInfo.isIncompatible && unitInfo.postedStockQty !== null ? String(unitInfo.postedStockQty) : '',
+      date: isoDate,
+      originalDate: isoDate,
+    });
   };
 
   const handleSaveQtyEdit = (e: React.FormEvent) => {
@@ -926,9 +1010,21 @@ export const ReceivingModule: React.FC<ReceivingModuleProps> = ({ onNavigate, on
     const parsedOldQty = parseQtyInput(String(r.quantity));
     const oldQty = Number.isFinite(parsedOldQty) && parsedOldQty > 0 ? parsedOldQty : 0;
     const qty = parseQtyInput(qtyEdit.value);
+    const nextUnit = qtyEdit.unit.trim() || qtyEdit.originalUnit;
     const nextDate = qtyEdit.date.trim().slice(0, 10);
     const dateChanged = nextDate !== qtyEdit.originalDate;
     const qtyChanged = Number.isFinite(qty) && Math.round((qty - oldQty) * 1000) !== 0;
+    const unitChanged = nextUnit !== qtyEdit.originalUnit;
+    const unitInfo = getRecordUnitInfo(r);
+    const isNextIncompatible = Boolean(unitInfo.masterUnit && convertQty(1, nextUnit, unitInfo.masterUnit) === null);
+    const parsedStockQty = qtyEdit.stockQtyValue.trim() ? parseQtyInput(qtyEdit.stockQtyValue) : undefined;
+    const stockQtyChanged =
+      isStock &&
+      isNextIncompatible &&
+      parsedStockQty !== undefined &&
+      Number.isFinite(parsedStockQty) &&
+      parsedStockQty > 0 &&
+      (unitInfo.postedStockQty === null || Math.round((parsedStockQty - unitInfo.postedStockQty) * 1000) !== 0);
 
     if (!/^\d{4}-\d{2}-\d{2}$/.test(nextDate)) {
       setQtyEditError('Pilih tanggal yang valid.');
@@ -939,11 +1035,21 @@ export const ReceivingModule: React.FC<ReceivingModuleProps> = ({ onNavigate, on
       setQtyEditError('Isi jumlah lebih dari 0. Kalau barangnya tidak jadi diterima, hapus barisnya.');
       return;
     }
-    if (qtyChanged && isCountableUnit(r.unit) && !Number.isInteger(qty)) {
-      setQtyEditError(`Satuan ${r.unit} harus bilangan bulat.`);
+    if ((qtyChanged || unitChanged) && isCountableUnit(nextUnit) && !Number.isInteger(qty)) {
+      setQtyEditError(`Satuan ${nextUnit} harus bilangan bulat.`);
       return;
     }
-    if (!qtyChanged && !dateChanged) {
+    if (isStock && isNextIncompatible && qtyEdit.stockQtyValue.trim() !== '') {
+      if (!Number.isFinite(parsedStockQty!) || parsedStockQty! <= 0) {
+        setQtyEditError(`Jumlah masuk stok (${unitInfo.masterUnit}) harus lebih dari 0.`);
+        return;
+      }
+      if (unitInfo.masterUnit && isCountableUnit(unitInfo.masterUnit) && !Number.isInteger(parsedStockQty!)) {
+        setQtyEditError(`Jumlah masuk stok (${unitInfo.masterUnit}) harus bilangan bulat.`);
+        return;
+      }
+    }
+    if (!qtyChanged && !unitChanged && !dateChanged && !stockQtyChanged) {
       setQtyEdit(null);
       return;
     }
@@ -952,13 +1058,23 @@ export const ReceivingModule: React.FC<ReceivingModuleProps> = ({ onNavigate, on
       const notes: string[] = [];
       if (r.source === 'DELIVERY_ORDER') {
         if (!r.rawDoc || !r.lineId) throw new Error('Baris penerimaan ini tidak bisa diubah.');
-        if (qtyChanged) {
-          const res = warehouseDb.updateReceivingLineQuantity(r.rawDoc.id, r.lineId, qty, currentUser, r.linkedExpenseId);
+        if (qtyChanged || unitChanged || stockQtyChanged) {
+          const res = warehouseDb.updateReceivingLineQuantity(
+            r.rawDoc.id,
+            r.lineId,
+            qty,
+            currentUser,
+            r.linkedExpenseId,
+            {
+              newUnit: nextUnit,
+              explicitStockQty: stockQtyChanged ? parsedStockQty : undefined,
+            }
+          );
           const stockNote =
             res.stockDelta !== undefined
               ? ` (stok ${res.stockDelta > 0 ? '+' : ''}${formatRecordQty(res.stockDelta)} ${res.stockUnit})`
               : '';
-          notes.push(`jumlah jadi ${formatRecordQty(qty)} ${r.unit}${stockNote}`);
+          notes.push(`jadi ${formatRecordQty(qty)} ${nextUnit}${stockNote}`);
         }
         if (dateChanged) {
           const dateRes = warehouseDb.updateReceivingDate(r.rawDoc.id, nextDate, currentUser, r.linkedExpenseId);
@@ -970,11 +1086,12 @@ export const ReceivingModule: React.FC<ReceivingModuleProps> = ({ onNavigate, on
           r.id,
           {
             ...(qtyChanged ? { quantity: qty } : {}),
+            ...(unitChanged ? { unit: nextUnit } : {}),
             ...(dateChanged ? { date: nextDate } : {}),
           },
           currentUser
         );
-        if (qtyChanged) notes.push(`jumlah jadi ${formatRecordQty(qty)} ${r.unit}`);
+        if (qtyChanged || unitChanged) notes.push(`jadi ${formatRecordQty(qty)} ${nextUnit}`);
         if (dateChanged) notes.push(`tanggal jadi ${formatIndonesianDateWithDay(nextDate)}`);
       }
 
@@ -986,12 +1103,19 @@ export const ReceivingModule: React.FC<ReceivingModuleProps> = ({ onNavigate, on
     }
   };
 
-  // Ubah tanggal dan jumlah sekaligus untuk satu grup (supplier + tanggal) agar tidak perlu ubah satu per satu.
+  // Ubah tanggal, jumlah, dan satuan sekaligus untuk satu grup (supplier + tanggal) agar tidak perlu ubah satu per satu.
   const [groupEdit, setGroupEdit] = useState<{
     supplierName: string;
     date: string;
     originalDate: string;
-    rows: { record: UnifiedRecord; originalQty: number; value: string }[];
+    rows: {
+      record: UnifiedRecord;
+      originalQty: number;
+      originalUnit: string;
+      value: string;
+      unit: string;
+      stockQtyValue: string;
+    }[];
   } | null>(null);
   const [groupEditError, setGroupEditError] = useState('');
 
@@ -1006,10 +1130,15 @@ export const ReceivingModule: React.FC<ReceivingModuleProps> = ({ onNavigate, on
       rows: records.map(record => {
         const parsed = parseQtyInput(String(record.quantity));
         const originalQty = Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+        const unitInfo = getRecordUnitInfo(record);
         return {
           record,
           originalQty,
+          originalUnit: record.unit,
           value: originalQty > 0 ? String(originalQty) : '',
+          unit: record.unit,
+          stockQtyValue:
+            unitInfo.isIncompatible && unitInfo.postedStockQty !== null ? String(unitInfo.postedStockQty) : '',
         };
       }),
     });
@@ -1030,9 +1159,33 @@ export const ReceivingModule: React.FC<ReceivingModuleProps> = ({ onNavigate, on
     const parsedRows = groupEdit.rows.map(row => {
       const isStock = row.record.source === 'DELIVERY_ORDER';
       const qty = parseQtyInput(row.value);
+      const nextUnit = row.unit.trim() || row.originalUnit;
       const needsValidQty = isStock || row.value.trim() !== '' || row.originalQty > 0;
       const qtyChanged = Number.isFinite(qty) && Math.round((qty - row.originalQty) * 1000) !== 0;
-      return { row, isStock, qty, needsValidQty, qtyChanged };
+      const unitChanged = nextUnit !== row.originalUnit;
+      const unitInfo = getRecordUnitInfo(row.record);
+      const isNextIncompatible = Boolean(unitInfo.masterUnit && convertQty(1, nextUnit, unitInfo.masterUnit) === null);
+      const parsedStockQty = row.stockQtyValue.trim() ? parseQtyInput(row.stockQtyValue) : undefined;
+      const stockQtyChanged =
+        isStock &&
+        isNextIncompatible &&
+        parsedStockQty !== undefined &&
+        Number.isFinite(parsedStockQty) &&
+        parsedStockQty > 0 &&
+        (unitInfo.postedStockQty === null || Math.round((parsedStockQty - unitInfo.postedStockQty) * 1000) !== 0);
+      return {
+        row,
+        isStock,
+        qty,
+        nextUnit,
+        needsValidQty,
+        qtyChanged,
+        unitChanged,
+        unitInfo,
+        isNextIncompatible,
+        parsedStockQty,
+        stockQtyChanged,
+      };
     });
 
     for (const item of parsedRows) {
@@ -1040,50 +1193,73 @@ export const ReceivingModule: React.FC<ReceivingModuleProps> = ({ onNavigate, on
         setGroupEditError(`Jumlah "${item.row.record.itemName}" harus lebih dari 0. Hapus barisnya jika tidak jadi diterima.`);
         return;
       }
-      if (item.qtyChanged && isCountableUnit(item.row.record.unit) && !Number.isInteger(item.qty)) {
-        setGroupEditError(`Jumlah "${item.row.record.itemName}" (${item.row.record.unit}) harus bilangan bulat.`);
+      if ((item.qtyChanged || item.unitChanged) && isCountableUnit(item.nextUnit) && !Number.isInteger(item.qty)) {
+        setGroupEditError(`Jumlah "${item.row.record.itemName}" (${item.nextUnit}) harus bilangan bulat.`);
         return;
+      }
+      if (item.isStock && item.isNextIncompatible && item.row.stockQtyValue.trim() !== '') {
+        if (!Number.isFinite(item.parsedStockQty!) || item.parsedStockQty! <= 0) {
+          setGroupEditError(`Jumlah masuk stok "${item.row.record.itemName}" (${item.unitInfo.masterUnit}) harus lebih dari 0.`);
+          return;
+        }
+        if (item.unitInfo.masterUnit && isCountableUnit(item.unitInfo.masterUnit) && !Number.isInteger(item.parsedStockQty!)) {
+          setGroupEditError(`Jumlah masuk stok "${item.row.record.itemName}" (${item.unitInfo.masterUnit}) harus bilangan bulat.`);
+          return;
+        }
       }
     }
 
-    const anyQtyChanged = parsedRows.some(p => p.qtyChanged);
-    if (!dateChanged && !anyQtyChanged) {
+    const anyRowChanged = parsedRows.some(p => p.qtyChanged || p.unitChanged || p.stockQtyChanged);
+    if (!dateChanged && !anyRowChanged) {
       setGroupEdit(null);
       return;
     }
 
     try {
-      let qtyUpdatedCount = 0;
+      let itemUpdatedCount = 0;
+      let postedStockCount = 0;
       const updatedDocIds = new Set<string>();
 
-      // 1. Terapkan perubahan jumlah untuk barang masuk stok (DELIVERY_ORDER)
       for (const item of parsedRows) {
         const r = item.row.record;
         if (item.isStock) {
-          if (item.qtyChanged) {
+          if (item.qtyChanged || item.unitChanged || item.stockQtyChanged) {
             if (!r.rawDoc || !r.lineId) throw new Error(`Baris "${r.itemName}" tidak bisa diubah.`);
-            warehouseDb.updateReceivingLineQuantity(r.rawDoc.id, r.lineId, item.qty, currentUser, r.linkedExpenseId);
-            qtyUpdatedCount += 1;
+            const res = warehouseDb.updateReceivingLineQuantity(
+              r.rawDoc.id,
+              r.lineId,
+              item.qty,
+              currentUser,
+              r.linkedExpenseId,
+              {
+                newUnit: item.nextUnit,
+                explicitStockQty: item.stockQtyChanged ? item.parsedStockQty : undefined,
+              }
+            );
+            itemUpdatedCount += 1;
+            if (res.postedInitialStock) postedStockCount += 1;
           }
           if (dateChanged && r.rawDoc && !updatedDocIds.has(r.rawDoc.id)) {
             warehouseDb.updateReceivingDate(r.rawDoc.id, nextDate, currentUser, r.linkedExpenseId);
             updatedDocIds.add(r.rawDoc.id);
           }
-        } else if (item.qtyChanged || dateChanged) {
+        } else if (item.qtyChanged || item.unitChanged || dateChanged) {
           warehouseDb.updateNonFoodExpenseRecord(
             r.id,
             {
               ...(item.qtyChanged ? { quantity: item.qty } : {}),
+              ...(item.unitChanged ? { unit: item.nextUnit } : {}),
               ...(dateChanged ? { date: nextDate } : {}),
             },
             currentUser
           );
-          if (item.qtyChanged) qtyUpdatedCount += 1;
+          if (item.qtyChanged || item.unitChanged) itemUpdatedCount += 1;
         }
       }
 
       const summaryParts: string[] = [];
-      if (qtyUpdatedCount > 0) summaryParts.push(`${qtyUpdatedCount} barang diubah jumlahnya`);
+      if (itemUpdatedCount > 0) summaryParts.push(`${itemUpdatedCount} barang diperbarui`);
+      if (postedStockCount > 0) summaryParts.push(`${postedStockCount} barang masuk ke stok`);
       if (dateChanged) summaryParts.push(`tanggal dipindah ke ${formatIndonesianDateWithDay(nextDate)}`);
       toast.success(`${groupEdit.supplierName}: ${summaryParts.join(', ')}.`, 'Penerimaan diperbarui');
       setGroupEdit(null);
@@ -1478,6 +1654,7 @@ export const ReceivingModule: React.FC<ReceivingModuleProps> = ({ onNavigate, on
         category: cat,
         displayCategory: cat,
         itemName: exp.itemName,
+        itemId: exp.itemId,
         quantity: exp.quantity,
         unit: exp.unit || 'Pcs',
         unitPrice: price,
@@ -1511,6 +1688,7 @@ export const ReceivingModule: React.FC<ReceivingModuleProps> = ({ onNavigate, on
           category: 'Surat Jalan Supplier',
           displayCategory: cat,
           itemName: l.itemName,
+          itemId: l.itemId,
           quantity: l.quantity,
           unit: l.unit,
           unitPrice,
@@ -2792,13 +2970,23 @@ export const ReceivingModule: React.FC<ReceivingModuleProps> = ({ onNavigate, on
 
                         const unassignedRecords = group.records.filter(r => !getMatchingNotaForRecord(r));
                         const primaryDoc = group.docs[0];
+                        const mismatchRecords = group.records.filter(r => getRecordUnitInfo(r).hasWarning);
+                        const mismatchCount = mismatchRecords.length;
 
                         return (
                           <div key={group.key}>
                             {/* Header Supplier */}
                             <div className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                               <div className="min-w-0">
-                                <h4 className="text-sm font-semibold text-slate-900 truncate">{group.supplierName}</h4>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <h4 className="text-sm font-semibold text-slate-900 truncate">{group.supplierName}</h4>
+                                  {mismatchCount > 0 && (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-amber-50 text-amber-900 border border-amber-300 shrink-0">
+                                      <AlertTriangle className="w-3 h-3 text-amber-700 shrink-0" />
+                                      {mismatchCount} beda satuan
+                                    </span>
+                                  )}
+                                </div>
                                 <p className="text-xs text-slate-600 mt-0.5">
                                   {group.latestTime && <><span className="font-mono">{group.latestTime} WIB</span>{' · '}</>}
                                   {group.records.length} barang
@@ -2819,10 +3007,14 @@ export const ReceivingModule: React.FC<ReceivingModuleProps> = ({ onNavigate, on
                                   <button
                                     type="button"
                                     onClick={() => openGroupEdit(group.supplierName, group.dateKey, group.records)}
-                                    className={BTN_SECONDARY}
-                                    title="Ubah tanggal atau jumlah barang"
+                                    className={
+                                      mismatchCount > 0
+                                        ? `inline-flex whitespace-nowrap items-center justify-center gap-1.5 px-3 min-h-[44px] sm:min-h-[32px] rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950 text-xs font-semibold cursor-pointer ${FOCUS_RING}`
+                                        : BTN_SECONDARY
+                                    }
+                                    title={mismatchCount > 0 ? 'Sesuaikan satuan, jumlah, atau tanggal penerimaan' : 'Ubah tanggal, jumlah, atau satuan barang'}
                                   >
-                                    Ubah
+                                    {mismatchCount > 0 ? 'Sesuaikan' : 'Ubah'}
                                   </button>
                                 )}
 
@@ -2890,23 +3082,43 @@ export const ReceivingModule: React.FC<ReceivingModuleProps> = ({ onNavigate, on
 
                             {/* Rincian Barang */}
                             <ul className="divide-y divide-slate-100 border-t border-slate-100">
-                              {group.records.map(r => (
+                              {group.records.map(r => {
+                                const unitInfo = getRecordUnitInfo(r);
+                                return (
                                 <li
                                   key={r.id}
-                                  className="px-4 py-2 text-xs flex items-start sm:items-baseline justify-between gap-3 hover:bg-slate-50/70"
+                                  className={`px-4 py-2 text-xs flex items-start sm:items-baseline justify-between gap-3 ${
+                                    unitInfo.hasWarning ? 'bg-amber-50/40 hover:bg-amber-50/70' : 'hover:bg-slate-50/70'
+                                  }`}
                                 >
                                   <div className="min-w-0 flex-1">
-                                    <span className="font-medium text-slate-900">{r.itemName}</span>
-                                    <span className="text-[11px] text-slate-500 ml-2">
-                                      {r.displayCategory || r.category}
-                                    </span>
+                                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                                      <span className="font-medium text-slate-900">{r.itemName}</span>
+                                      <span className="text-[11px] text-slate-500">
+                                        {r.displayCategory || r.category}
+                                      </span>
+                                      {unitInfo.hasWarning && unitInfo.masterUnit && (
+                                        <button
+                                          type="button"
+                                          onClick={() => canDeleteRecords && openGroupEdit(group.supplierName, group.dateKey, group.records)}
+                                          disabled={!canDeleteRecords}
+                                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium bg-amber-100/80 text-amber-950 border border-amber-300 disabled:cursor-default cursor-pointer hover:bg-amber-200/70"
+                                          title={`Satuan penerimaan (${r.unit}) berbeda dengan satuan Master Barang (${unitInfo.masterUnit}). Klik untuk menyesuaikan.`}
+                                        >
+                                          <AlertTriangle className="w-3 h-3 text-amber-700 shrink-0" />
+                                          {unitInfo.missingStock
+                                            ? `Beda satuan · belum masuk stok (stok ${unitInfo.masterUnit})`
+                                            : `Beda satuan · stok ${unitInfo.masterUnit}${unitInfo.postedStockQty !== null ? ` (${formatRecordQty(unitInfo.postedStockQty)} ${unitInfo.masterUnit})` : ''}`}
+                                        </button>
+                                      )}
+                                    </div>
                                     {r.notes && (
                                       <p className="text-[11px] text-slate-500 line-clamp-1 mt-0.5">{r.notes}</p>
                                     )}
                                   </div>
 
                                   <div className="flex items-center sm:items-baseline gap-3 sm:gap-5 shrink-0">
-                                    <span className="font-mono font-semibold text-slate-900 tabular-nums whitespace-nowrap sm:w-24 text-right">
+                                    <span className={`font-mono font-semibold tabular-nums whitespace-nowrap sm:w-24 text-right ${unitInfo.hasWarning ? 'text-amber-900' : 'text-slate-900'}`}>
                                       {formatRecordQty(r.quantity)} {r.unit}
                                     </span>
 
@@ -2940,7 +3152,8 @@ export const ReceivingModule: React.FC<ReceivingModuleProps> = ({ onNavigate, on
                                     )}
                                   </div>
                                 </li>
-                              ))}
+                                );
+                              })}
                             </ul>
                           </div>
                         );
@@ -3040,6 +3253,19 @@ export const ReceivingModule: React.FC<ReceivingModuleProps> = ({ onNavigate, on
                               </td>
                               <td className="py-3 px-3">
                                 <div className="font-semibold text-slate-900">{r.itemName}</div>
+                                {(() => {
+                                  const unitInfo = getRecordUnitInfo(r);
+                                  return unitInfo.hasWarning && unitInfo.masterUnit ? (
+                                    <div className="mt-1">
+                                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium bg-amber-50 text-amber-900 border border-amber-300">
+                                        <AlertTriangle className="w-3 h-3 text-amber-700 shrink-0" />
+                                        {unitInfo.missingStock
+                                          ? `Beda satuan · belum masuk stok (stok ${unitInfo.masterUnit})`
+                                          : `Beda satuan · stok ${unitInfo.masterUnit}`}
+                                      </span>
+                                    </div>
+                                  ) : null;
+                                })()}
                                 {r.notes && <div className="text-[11px] text-slate-600 line-clamp-1 mt-0.5">{r.notes}</div>}
                                 {r.volunteer && (
                                   <div className="text-[11px] text-slate-600">Dibelanjakan oleh {r.volunteer}</div>
@@ -3159,6 +3385,19 @@ export const ReceivingModule: React.FC<ReceivingModuleProps> = ({ onNavigate, on
                                 </span>
                                 <span>{r.date} · {r.time} WIB</span>
                               </div>
+                              {(() => {
+                                const unitInfo = getRecordUnitInfo(r);
+                                return unitInfo.hasWarning && unitInfo.masterUnit ? (
+                                  <div className="mt-1.5">
+                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium bg-amber-50 text-amber-900 border border-amber-300">
+                                      <AlertTriangle className="w-3 h-3 text-amber-700 shrink-0" />
+                                      {unitInfo.missingStock
+                                        ? `Beda satuan · belum masuk stok (stok ${unitInfo.masterUnit})`
+                                        : `Beda satuan · stok ${unitInfo.masterUnit}`}
+                                    </span>
+                                  </div>
+                                ) : null;
+                              })()}
                               <p className="mt-1 text-[11px] text-slate-600 truncate">
                                 {r.supplierOrStore !== '-' ? r.supplierOrStore : 'Supplier tidak diisi'} · {r.picOrUser}
                               </p>
@@ -3266,21 +3505,64 @@ export const ReceivingModule: React.FC<ReceivingModuleProps> = ({ onNavigate, on
         const rowStates = groupEdit.rows.map(row => {
           const isStock = row.record.source === 'DELIVERY_ORDER';
           const qty = parseQtyInput(row.value);
+          const nextUnit = row.unit.trim() || row.originalUnit;
+          const unitInfo = getRecordUnitInfo(row.record);
+          const masterUnit = unitInfo.masterUnit;
+          const convertedStockQty =
+            masterUnit && Number.isFinite(qty) && qty > 0 ? convertQty(qty, nextUnit, masterUnit) : null;
+          const isNextIncompatible = Boolean(masterUnit && convertQty(1, nextUnit, masterUnit) === null);
+          const parsedStockQty = row.stockQtyValue.trim() ? parseQtyInput(row.stockQtyValue) : undefined;
+          const stockQtyValid =
+            !isStock ||
+            !isNextIncompatible ||
+            row.stockQtyValue.trim() === '' ||
+            (Number.isFinite(parsedStockQty!) &&
+              parsedStockQty! > 0 &&
+              (!masterUnit || !isCountableUnit(masterUnit) || Number.isInteger(parsedStockQty!)));
+
           const needsValidQty = isStock || row.value.trim() !== '' || row.originalQty > 0;
-          const valid = needsValidQty ? Number.isFinite(qty) && qty > 0 : true;
+          const valid = (needsValidQty ? Number.isFinite(qty) && qty > 0 : true) && stockQtyValid;
           const diff = Number.isFinite(qty) && qty > 0 ? Math.round((qty - row.originalQty) * 1000) / 1000 : 0;
-          const changed = Number.isFinite(qty) && qty > 0 && diff !== 0;
+          const qtyChanged = Number.isFinite(qty) && qty > 0 && diff !== 0;
+          const unitChanged = nextUnit !== row.originalUnit;
+          const stockQtyChanged =
+            isStock &&
+            isNextIncompatible &&
+            parsedStockQty !== undefined &&
+            Number.isFinite(parsedStockQty) &&
+            parsedStockQty > 0 &&
+            (unitInfo.postedStockQty === null || Math.round((parsedStockQty - unitInfo.postedStockQty) * 1000) !== 0);
+          const changed = qtyChanged || unitChanged || stockQtyChanged;
           const newNominal = Number.isFinite(qty) && qty > 0 && row.record.unitPrice > 0
             ? Math.round(qty * row.record.unitPrice)
             : row.record.nominal;
-          return { row, isStock, qty, valid, diff, changed, newNominal };
+
+          return {
+            row,
+            isStock,
+            qty,
+            nextUnit,
+            unitInfo,
+            masterUnit,
+            convertedStockQty,
+            isNextIncompatible,
+            stockQtyValid,
+            valid,
+            diff,
+            qtyChanged,
+            unitChanged,
+            stockQtyChanged,
+            changed,
+            newNominal,
+          };
         });
 
         const allValid = dateValid && rowStates.every(s => s.valid);
-        const changedQtyCount = rowStates.filter(s => s.changed).length;
-        const hasChanges = dateChanged || changedQtyCount > 0;
+        const hasRowChanges = rowStates.some(s => s.changed);
+        const hasChanges = dateChanged || hasRowChanges;
         const totalBefore = groupEdit.rows.reduce((sum, r) => sum + r.record.nominal, 0);
         const totalAfter = rowStates.reduce((sum, s) => sum + s.newNominal, 0);
+        const mismatchRowCount = rowStates.filter(s => s.isNextIncompatible).length;
 
         const uniqueDocs = new Map<string, ReceivingDocument>();
         groupEdit.rows.forEach(r => {
@@ -3291,9 +3573,9 @@ export const ReceivingModule: React.FC<ReceivingModuleProps> = ({ onNavigate, on
 
         return (
           <DialogShell
-            size="lg"
+            size="xl"
             title="Ubah penerimaan"
-            description={`${groupEdit.supplierName} · ${groupEdit.rows.length} barang`}
+            description={`${groupEdit.supplierName} · ${groupEdit.rows.length} barang${mismatchRowCount > 0 ? ` · ${mismatchRowCount} beda satuan dengan stok` : ''}`}
             onClose={() => setGroupEdit(null)}
             onSubmit={handleSaveGroupEdit}
             footer={
@@ -3353,58 +3635,209 @@ export const ReceivingModule: React.FC<ReceivingModuleProps> = ({ onNavigate, on
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-50 text-slate-700 font-semibold border-b border-slate-200">
                     <tr>
-                      <th className="py-2 px-3 min-w-[160px]">Barang</th>
+                      <th className="py-2 px-3 min-w-[180px]">Barang</th>
                       <th className="py-2 px-3 text-right w-24">Tercatat</th>
-                      <th className="py-2 px-3 w-36">Diterima</th>
+                      <th className="py-2 px-3 min-w-[230px]">Diterima & Satuan</th>
                       <th className="py-2 px-3 text-right w-28">Nilai</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {rowStates.map(({ row, valid, diff, changed, newNominal }, idx) => (
-                      <tr key={row.record.id} className="align-top">
-                        <td className="py-2 px-3">
-                          <div className="font-semibold text-slate-900">{row.record.itemName}</div>
-                          {row.record.unitPrice > 0 && (
-                            <div className="text-[11px] text-slate-500 font-mono">@ Rp {row.record.unitPrice.toLocaleString('id-ID')}</div>
-                          )}
-                        </td>
-                        <td className="py-2 px-3 pt-3 text-right font-mono text-slate-600 whitespace-nowrap tabular-nums">
-                          {formatRecordQty(row.originalQty)} {row.record.unit}
-                        </td>
-                        <td className="py-2 px-3">
-                          <div className="flex items-center gap-1.5">
-                            <input
-                              type="text"
-                              inputMode="decimal"
-                              aria-label={`Jumlah diterima ${row.record.itemName}`}
-                              value={row.value}
-                              onChange={e => {
-                                const nextVal = e.target.value;
-                                setGroupEditError('');
-                                setGroupEdit(prev =>
-                                  prev
-                                    ? {
-                                        ...prev,
-                                        rows: prev.rows.map((it, i) => (i === idx ? { ...it, value: nextVal } : it)),
-                                      }
-                                    : prev
-                                );
-                              }}
-                              className={`${TABLE_INPUT} w-20 text-right font-mono ${!valid ? 'border-rose-400' : ''}`}
-                            />
-                            <span className="text-slate-600 whitespace-nowrap">{row.record.unit}</span>
-                          </div>
-                          {changed && (
-                            <div className={`mt-0.5 text-[11px] font-mono ${diff > 0 ? 'text-sky-700' : 'text-amber-800'}`}>
-                              {diff > 0 ? '+' : ''}{formatRecordQty(diff)} {row.record.unit}
-                            </div>
-                          )}
-                        </td>
-                        <td className="py-2 px-3 pt-3 text-right font-mono font-semibold text-slate-900 whitespace-nowrap tabular-nums">
-                          {newNominal > 0 ? `Rp ${newNominal.toLocaleString('id-ID')}` : '-'}
-                        </td>
-                      </tr>
-                    ))}
+                    {rowStates.map(
+                      (
+                        {
+                          row,
+                          isStock,
+                          nextUnit,
+                          unitInfo,
+                          masterUnit,
+                          convertedStockQty,
+                          isNextIncompatible,
+                          stockQtyValid,
+                          valid,
+                          diff,
+                          qtyChanged,
+                          unitChanged,
+                          newNominal,
+                        },
+                        idx
+                      ) => {
+                        const unitOptions = buildUnitOptions(row.unit, masterUnit);
+                        const willPostInitialStock =
+                          isStock && unitInfo.missingStock && convertedStockQty !== null && convertedStockQty > 0;
+
+                        return (
+                          <tr
+                            key={row.record.id}
+                            className={`align-top ${isNextIncompatible ? 'bg-amber-50/40' : ''}`}
+                          >
+                            <td className="py-2.5 px-3">
+                              <div className="font-semibold text-slate-900">{row.record.itemName}</div>
+                              {row.record.unitPrice > 0 && (
+                                <div className="text-[11px] text-slate-600 font-mono tabular-nums">
+                                  @ Rp {row.record.unitPrice.toLocaleString('id-ID')}
+                                </div>
+                              )}
+                              {masterUnit && (
+                                <div className="text-[11px] text-slate-600 mt-0.5">
+                                  Satuan stok: <span className="font-medium text-slate-800">{masterUnit}</span>
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 pt-3 text-right font-mono text-slate-600 whitespace-nowrap tabular-nums">
+                              {formatRecordQty(row.originalQty)} {row.originalUnit}
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  inputMode="decimal"
+                                  aria-label={`Jumlah diterima ${row.record.itemName}`}
+                                  value={row.value}
+                                  onChange={e => {
+                                    const nextVal = e.target.value;
+                                    setGroupEditError('');
+                                    setGroupEdit(prev =>
+                                      prev
+                                        ? {
+                                            ...prev,
+                                            rows: prev.rows.map((it, i) => (i === idx ? { ...it, value: nextVal } : it)),
+                                          }
+                                        : prev
+                                    );
+                                  }}
+                                  className={`${TABLE_INPUT} w-20 text-right font-mono ${!valid ? 'border-rose-400' : ''}`}
+                                />
+                                <Select
+                                  size="sm"
+                                  aria-label={`Satuan ${row.record.itemName}`}
+                                  value={row.unit}
+                                  onChange={e => {
+                                    const nextU = e.target.value;
+                                    setGroupEditError('');
+                                    setGroupEdit(prev =>
+                                      prev
+                                        ? {
+                                            ...prev,
+                                            rows: prev.rows.map((it, i) =>
+                                              i === idx
+                                                ? {
+                                                    ...it,
+                                                    unit: nextU,
+                                                    stockQtyValue:
+                                                      masterUnit && convertQty(1, nextU, masterUnit) !== null
+                                                        ? ''
+                                                        : it.stockQtyValue,
+                                                  }
+                                                : it
+                                            ),
+                                          }
+                                        : prev
+                                    );
+                                  }}
+                                >
+                                  {unitOptions.map(u => (
+                                    <option key={u} value={u}>
+                                      {u}
+                                    </option>
+                                  ))}
+                                </Select>
+                              </div>
+
+                              {/* Peringatan beda satuan dengan stok Master Barang */}
+                              {isNextIncompatible && masterUnit ? (
+                                <div className="mt-2 p-2 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-950 space-y-1.5">
+                                  <div className="flex items-start gap-1.5 font-medium">
+                                    <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0 mt-0.5" />
+                                    <span>
+                                      Beda satuan dengan stok ({masterUnit})
+                                      {unitInfo.missingStock ? ' · Belum masuk stok' : ''}
+                                    </span>
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setGroupEditError('');
+                                        setGroupEdit(prev =>
+                                          prev
+                                            ? {
+                                                ...prev,
+                                                rows: prev.rows.map((it, i) =>
+                                                  i === idx ? { ...it, unit: masterUnit, stockQtyValue: '' } : it
+                                                ),
+                                              }
+                                            : prev
+                                        );
+                                      }}
+                                      className="px-2 py-1 rounded-md bg-white border border-amber-300 text-amber-950 font-semibold hover:bg-amber-100 cursor-pointer"
+                                    >
+                                      Samakan ke {masterUnit}
+                                    </button>
+                                    {isStock && (
+                                      <label className="inline-flex items-center gap-1 text-amber-900">
+                                        <span>atau masuk stok:</span>
+                                        <input
+                                          type="text"
+                                          inputMode="decimal"
+                                          placeholder="0"
+                                          aria-label={`Jumlah masuk stok ${row.record.itemName} dalam ${masterUnit}`}
+                                          value={row.stockQtyValue}
+                                          onChange={e => {
+                                            const nextStock = e.target.value;
+                                            setGroupEditError('');
+                                            setGroupEdit(prev =>
+                                              prev
+                                                ? {
+                                                    ...prev,
+                                                    rows: prev.rows.map((it, i) =>
+                                                      i === idx ? { ...it, stockQtyValue: nextStock } : it
+                                                    ),
+                                                  }
+                                                : prev
+                                            );
+                                          }}
+                                          className={`w-16 px-1.5 py-0.5 rounded border bg-white text-right font-mono text-slate-900 focus:outline-none focus:ring-1 focus:ring-emerald-600 ${
+                                            !stockQtyValid ? 'border-rose-400' : 'border-amber-300'
+                                          }`}
+                                        />
+                                        <span className="font-medium">{masterUnit}</span>
+                                      </label>
+                                    )}
+                                  </div>
+                                </div>
+                              ) : willPostInitialStock && masterUnit ? (
+                                <div className="mt-1 text-[11px] font-medium text-emerald-800">
+                                  Stok otomatis masuk +{formatRecordQty(convertedStockQty!)} {masterUnit}
+                                </div>
+                              ) : (qtyChanged || unitChanged) ? (
+                                <div className="mt-1 text-[11px] font-mono text-slate-700 space-x-1.5">
+                                  {unitChanged && (
+                                    <span className="text-emerald-800 font-medium">
+                                      {row.originalUnit} → {nextUnit}
+                                    </span>
+                                  )}
+                                  {qtyChanged && (
+                                    <span className={diff > 0 ? 'text-sky-700' : 'text-amber-800'}>
+                                      {diff > 0 ? '+' : ''}{formatRecordQty(diff)} {nextUnit}
+                                    </span>
+                                  )}
+                                  {masterUnit &&
+                                    convertedStockQty !== null &&
+                                    unitKey(nextUnit) !== unitKey(masterUnit) && (
+                                      <span className="text-slate-600">
+                                        (= {formatRecordQty(convertedStockQty)} {masterUnit})
+                                      </span>
+                                    )}
+                                </div>
+                              ) : null}
+                            </td>
+                            <td className="py-2.5 px-3 pt-3 text-right font-mono font-semibold text-slate-900 whitespace-nowrap tabular-nums">
+                              {newNominal > 0 ? `Rp ${newNominal.toLocaleString('id-ID')}` : '-'}
+                            </td>
+                          </tr>
+                        );
+                      }
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -3419,22 +3852,47 @@ export const ReceivingModule: React.FC<ReceivingModuleProps> = ({ onNavigate, on
         const parsedOldQty = parseQtyInput(String(r.quantity));
         const oldQty = Number.isFinite(parsedOldQty) && parsedOldQty > 0 ? parsedOldQty : 0;
         const qty = parseQtyInput(qtyEdit.value);
-        const qtyValid = isStock || qtyEdit.value.trim() !== '' || oldQty > 0 ? Number.isFinite(qty) && qty > 0 : true;
+        const nextUnit = qtyEdit.unit.trim() || qtyEdit.originalUnit;
+        const unitInfo = getRecordUnitInfo(r);
+        const masterUnit = unitInfo.masterUnit;
+        const convertedStockQty =
+          masterUnit && Number.isFinite(qty) && qty > 0 ? convertQty(qty, nextUnit, masterUnit) : null;
+        const isNextIncompatible = Boolean(masterUnit && convertQty(1, nextUnit, masterUnit) === null);
+        const parsedStockQty = qtyEdit.stockQtyValue.trim() ? parseQtyInput(qtyEdit.stockQtyValue) : undefined;
+        const stockQtyValid =
+          !isStock ||
+          !isNextIncompatible ||
+          qtyEdit.stockQtyValue.trim() === '' ||
+          (Number.isFinite(parsedStockQty!) &&
+            parsedStockQty! > 0 &&
+            (!masterUnit || !isCountableUnit(masterUnit) || Number.isInteger(parsedStockQty!)));
+
+        const qtyValid = (isStock || qtyEdit.value.trim() !== '' || oldQty > 0 ? Number.isFinite(qty) && qty > 0 : true) && stockQtyValid;
         const diff = Number.isFinite(qty) && qty > 0 ? Math.round((qty - oldQty) * 1000) / 1000 : 0;
         const qtyChanged = Number.isFinite(qty) && qty > 0 && diff !== 0;
+        const unitChanged = nextUnit !== qtyEdit.originalUnit;
+        const stockQtyChanged =
+          isStock &&
+          isNextIncompatible &&
+          parsedStockQty !== undefined &&
+          Number.isFinite(parsedStockQty) &&
+          parsedStockQty > 0 &&
+          (unitInfo.postedStockQty === null || Math.round((parsedStockQty - unitInfo.postedStockQty) * 1000) !== 0);
         const dateValid = /^\d{4}-\d{2}-\d{2}$/.test(qtyEdit.date.trim());
         const dateChanged = dateValid && qtyEdit.date.trim() !== qtyEdit.originalDate;
         const nota = getMatchingNotaForRecord(r);
         const newValue = Math.round(qty * r.unitPrice);
         const docLineCount = r.rawDoc?.lines.length || 0;
+        const unitOptions = buildUnitOptions(qtyEdit.unit, masterUnit);
+
         return (
           <FormDialog
             title={`Ubah ${r.itemName}`}
-            description={`Dari ${r.supplierOrStore}. Tercatat ${formatRecordQty(oldQty)} ${r.unit} pada ${formatIndonesianDateWithDay(qtyEdit.originalDate)}.`}
+            description={`Dari ${r.supplierOrStore}. Tercatat ${formatRecordQty(oldQty)} ${qtyEdit.originalUnit} pada ${formatIndonesianDateWithDay(qtyEdit.originalDate)}.`}
             onClose={() => setQtyEdit(null)}
             onSubmit={handleSaveQtyEdit}
             submitLabel="Simpan perubahan"
-            submitDisabled={!qtyValid || !dateValid || (!qtyChanged && !dateChanged)}
+            submitDisabled={!qtyValid || !dateValid || (!qtyChanged && !unitChanged && !dateChanged && !stockQtyChanged)}
             error={qtyEditError}
           >
             <div className="space-y-3">
@@ -3460,8 +3918,8 @@ export const ReceivingModule: React.FC<ReceivingModuleProps> = ({ onNavigate, on
                 )}
               </div>
               <div>
-                <label htmlFor="qty-edit" className={FIELD_LABEL}>Jumlah diterima</label>
-                <div className="relative">
+                <label htmlFor="qty-edit" className={FIELD_LABEL}>Jumlah & satuan diterima</label>
+                <div className="flex items-center gap-2">
                   <input
                     id="qty-edit"
                     type="text"
@@ -3471,12 +3929,84 @@ export const ReceivingModule: React.FC<ReceivingModuleProps> = ({ onNavigate, on
                       setQtyEditError('');
                       setQtyEdit(prev => (prev ? { ...prev, value: e.target.value } : prev));
                     }}
-                    className={`${FIELD_INPUT} pr-14 font-mono`}
+                    className={`${FIELD_INPUT} font-mono flex-1`}
                   />
-                  <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-slate-600 pointer-events-none">{r.unit}</span>
+                  <Select
+                    aria-label="Satuan diterima"
+                    value={qtyEdit.unit}
+                    onChange={e => {
+                      const nextU = e.target.value;
+                      setQtyEditError('');
+                      setQtyEdit(prev =>
+                        prev
+                          ? {
+                              ...prev,
+                              unit: nextU,
+                              stockQtyValue:
+                                masterUnit && convertQty(1, nextU, masterUnit) !== null ? '' : prev.stockQtyValue,
+                            }
+                          : prev
+                      );
+                    }}
+                  >
+                    {unitOptions.map(u => (
+                      <option key={u} value={u}>
+                        {u}
+                      </option>
+                    ))}
+                  </Select>
                 </div>
+                {masterUnit && (
+                  <p className="mt-1 text-[11px] text-slate-600">
+                    Satuan dasar di Master Barang: <span className="font-semibold text-slate-800">{masterUnit}</span>
+                  </p>
+                )}
               </div>
-              {(qtyChanged || dateChanged) && (
+
+              {isNextIncompatible && masterUnit && (
+                <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-950 space-y-2">
+                  <div className="flex items-start gap-1.5 font-medium">
+                    <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                    <span>
+                      Satuan penerimaan ({nextUnit}) berbeda dengan satuan stok ({masterUnit})
+                      {unitInfo.missingStock ? ' sehingga belum masuk ke stok gudang.' : '.'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQtyEditError('');
+                        setQtyEdit(prev => (prev ? { ...prev, unit: masterUnit, stockQtyValue: '' } : prev));
+                      }}
+                      className="px-2.5 py-1 rounded-md bg-white border border-amber-300 text-amber-950 font-semibold hover:bg-amber-100 cursor-pointer"
+                    >
+                      Samakan ke {masterUnit}
+                    </button>
+                    {isStock && (
+                      <label className="inline-flex items-center gap-1.5 text-[11px] text-amber-900">
+                        <span>atau masuk stok:</span>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          placeholder="0"
+                          value={qtyEdit.stockQtyValue}
+                          onChange={e => {
+                            setQtyEditError('');
+                            setQtyEdit(prev => (prev ? { ...prev, stockQtyValue: e.target.value } : prev));
+                          }}
+                          className={`w-20 px-2 py-1 rounded border bg-white text-right font-mono text-slate-900 ${
+                            !stockQtyValid ? 'border-rose-400' : 'border-amber-300'
+                          }`}
+                        />
+                        <span className="font-medium">{masterUnit}</span>
+                      </label>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {(qtyChanged || unitChanged || dateChanged || stockQtyChanged) && (
                 <ul className="space-y-1 text-xs text-slate-700 leading-relaxed pt-0.5">
                   {dateChanged && (
                     <li>
@@ -3485,13 +4015,23 @@ export const ReceivingModule: React.FC<ReceivingModuleProps> = ({ onNavigate, on
                       {isStock ? ' (belanja tertaut dan mutasi stok ikut diselaraskan).' : '.'}
                     </li>
                   )}
-                  {qtyChanged && isStock && (
+                  {unitChanged && (
                     <li>
-                      Stok {diff > 0 ? 'bertambah' : 'berkurang'}{' '}
-                      <span className="font-mono font-semibold text-slate-900">{formatRecordQty(Math.abs(diff))} {r.unit}</span>, dicatat sebagai
-                      koreksi di Buku Mutasi.
+                      Satuan berubah dari <span className="font-mono">{qtyEdit.originalUnit}</span> jadi{' '}
+                      <span className="font-mono font-semibold text-slate-900">{nextUnit}</span>.
                     </li>
                   )}
+                  {isStock && unitInfo.missingStock && convertedStockQty !== null && convertedStockQty > 0 ? (
+                    <li className="text-emerald-800 font-medium">
+                      Stok gudang akan otomatis bertambah +{formatRecordQty(convertedStockQty)} {masterUnit}.
+                    </li>
+                  ) : qtyChanged && isStock && !isNextIncompatible ? (
+                    <li>
+                      Stok {diff > 0 ? 'bertambah' : 'berkurang'}{' '}
+                      <span className="font-mono font-semibold text-slate-900">{formatRecordQty(Math.abs(diff))} {nextUnit}</span>, dicatat sebagai
+                      koreksi di Buku Mutasi.
+                    </li>
+                  ) : null}
                   {qtyChanged && (r.unitPrice > 0 ? (
                     <li>
                       Nilai <span className="font-mono">Rp {r.nominal.toLocaleString('id-ID')}</span> jadi{' '}

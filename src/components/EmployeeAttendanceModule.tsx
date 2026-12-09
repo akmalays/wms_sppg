@@ -36,7 +36,6 @@ import {
   Info,
   ChevronDown,
   Building,
-  Phone,
   MapPin,
   Check,
   Layers,
@@ -57,6 +56,13 @@ import { AttendanceGeofence, GEOFENCE_SETTING_KEY, isValidGeofence } from '../ut
 import { BTN_PRIMARY, BTN_SECONDARY, BTN_GHOST, FIELD_INPUT, FIELD_LABEL, TABLE_INPUT, DialogShell, FormDialog } from './common/FormDialog';
 import { WORK_SECTIONS, FLEXIBLE_SCHEDULE, parseSchedule, formatSchedule, lateMinutesFor, formatDuration } from '../utils/attendanceSchedule';
 import { DocSignatureToggle, OfficerSignatureImg } from './common/OfficerSignatureImg';
+import { DotTh } from './print/PrintDotFill';
+import {
+  ManualAttendancePrintModal,
+  ManualAttendancePrintTarget,
+  ManualAttendancePrintConfig,
+} from './print/ManualAttendancePrintModal';
+import { findManualPeriodOffsetForDate } from '../utils/manualAttendancePeriod';
 
 // Bagian kerja SPPG. Data lama dengan departemen lain tetap tampil apa adanya.
 const DEPARTMENTS: EmployeeDepartment[] = [...WORK_SECTIONS];
@@ -144,6 +150,27 @@ export const EmployeeAttendanceModule: React.FC<{ initialTab?: EmployeeTab }> = 
   const [empPrintDept, setEmpPrintDept] = useState<string>('ALL');
   const [empPrintStatus, setEmpPrintStatus] = useState<string>('ALL');
   const [empPrintSearch, setEmpPrintSearch] = useState<string>('');
+
+  // Modal cetak lembar absensi manual per divisi & per periode 2 mingguan otomatis
+  const currentManualPeriodOffset = useMemo(() => findManualPeriodOffsetForDate(todayStr), [todayStr]);
+  const [isManualAttPrintOpen, setIsManualAttPrintOpen] = useState<boolean>(false);
+  const [manualAttConfig, setManualAttConfig] = useState<ManualAttendancePrintConfig>(() => ({
+    periodOffset: findManualPeriodOffsetForDate(todayStr),
+    selectedDept: 'ALL',
+    splitMode: 'COMBINED',
+    showSubstituteBlock: true,
+    substituteRows: 3,
+    showDateNumbers: false,
+    showSignatures: false,
+  }));
+
+  const openManualAttPrint = (prefillDept?: string) => {
+    setManualAttConfig(prev => ({
+      ...prev,
+      selectedDept: prefillDept ?? selectedDept,
+    }));
+    setIsManualAttPrintOpen(true);
+  };
 
   // Sinkronisasi tanggal aktif ke filter cetak harian
   useEffect(() => {
@@ -655,33 +682,6 @@ export const EmployeeAttendanceModule: React.FC<{ initialTab?: EmployeeTab }> = 
       exportData,
       `Rekap_Presensi_SPPG_MLG_TUMPANG_JERU_${selectedDate}.xlsx`,
       'Rekap Presensi Harian'
-    );
-  };
-
-  const handleExportEmployeesExcel = () => {
-    const exportData = filteredEmployees.map((emp, idx) => ({
-      'No': idx + 1,
-      'ID Sistem': emp.id,
-      'NIP SPPG': emp.nip,
-      'NIK KTP': emp.nik,
-      'Nama Lengkap': emp.name,
-      'L/P': emp.gender,
-      'Bagian': emp.department,
-      'Jabatan': emp.position,
-      'Status Hubungan Kerja': emp.employmentType,
-      'Shift Kerja': emp.shift,
-      'Tanggal Bergabung': emp.joinDate,
-      'Status Keaktifan': emp.status,
-      'No. WhatsApp': emp.phone,
-      'Kontak Darurat': emp.emergencyContact,
-      'Alamat Domisili': emp.address,
-      'Catatan': emp.notes || '-',
-    }));
-
-    exportToExcel(
-      exportData,
-      `Master_Data_Karyawan_SPPG_MLG_TUMPANG_JERU_${todayStr}.xlsx`,
-      'Master Data Staf'
     );
   };
 
@@ -1364,224 +1364,280 @@ export const EmployeeAttendanceModule: React.FC<{ initialTab?: EmployeeTab }> = 
   };
 
   // -------------------------------------------------------------
-  // PRINTABLE SHEETS: LAPORAN DATA INDUK & MASTER KARYAWAN
+  // PRINTABLE SHEETS: DAFTAR INDUK KARYAWAN (A4 PORTRAIT RAPI)
   // -------------------------------------------------------------
-  const renderPrintableEmployeesSheet = () => {
-    // Filter employees according to empPrintDept, empPrintStatus, and empPrintSearch
-    const targetEmployees = employees.filter(emp => {
+  const getPrintableEmployees = () =>
+    employees.filter(emp => {
+      const q = empPrintSearch.trim().toLowerCase();
       const matchSearch =
-        !empPrintSearch.trim() ||
-        emp.name.toLowerCase().includes(empPrintSearch.toLowerCase()) ||
-        emp.nip.toLowerCase().includes(empPrintSearch.toLowerCase()) ||
-        emp.position.toLowerCase().includes(empPrintSearch.toLowerCase()) ||
-        emp.phone.toLowerCase().includes(empPrintSearch.toLowerCase());
+        !q ||
+        emp.name.toLowerCase().includes(q) ||
+        emp.nip.toLowerCase().includes(q) ||
+        emp.position.toLowerCase().includes(q) ||
+        emp.phone.toLowerCase().includes(q);
       const matchDept = empPrintDept === 'ALL' || emp.department === empPrintDept;
       const matchStatus = empPrintStatus === 'ALL' || emp.status === empPrintStatus;
       return matchSearch && matchDept && matchStatus;
     });
 
+  const renderPrintableEmployeesSheet = (isPrintTarget = false) => {
+    const targetEmployees = getPrintableEmployees();
     const totalStaff = targetEmployees.length;
-    const activeStaff = targetEmployees.filter(e => e.status === 'AKTIF').length;
     const tetapStaff = targetEmployees.filter(e => e.employmentType === 'Tetap').length;
     const kontrakStaff = targetEmployees.filter(e => e.employmentType === 'Kontrak').length;
     const relawanStaff = targetEmployees.filter(e => e.employmentType === 'Relawan / Mitra Harian').length;
 
-    // Departments to display
     const departmentsToRender =
       empPrintDept === 'ALL'
         ? departmentOptions.filter(d => targetEmployees.some(e => e.department === d))
         : [empPrintDept as EmployeeDepartment];
 
-    return (
-      <div id="print-employees-sheet" className="bg-white font-sans text-slate-900 w-full text-xs">
-        {/* Kop Surat Resmi Standar SPPG */}
-        <div className="border-b-2 border-slate-900 pb-4 mb-5 flex items-start justify-between">
-          <div className="flex items-center gap-3.5">
-            <SppgLogo size="lg" variant="color" showText={false} />
+    const showDeptSummary = empPrintDept === 'ALL' && departmentsToRender.length > 1;
+    const statusLabel =
+      empPrintStatus === 'ALL'
+        ? 'Semua status'
+        : empPrintStatus === 'AKTIF'
+        ? 'Aktif'
+        : empPrintStatus === 'CUTI'
+        ? 'Cuti'
+        : 'Nonaktif';
+
+    const filterMeta = [
+      `Per ${printDate}`,
+      `Bagian: ${empPrintDept === 'ALL' ? 'Semua bagian' : empPrintDept}`,
+      `Status: ${statusLabel}`,
+      empPrintSearch.trim() ? `Kata kunci: "${empPrintSearch.trim()}"` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
+    const shortEmployment = (t: string) => (t === 'Relawan / Mitra Harian' ? 'Mitra / Relawan' : t);
+
+    let runningNo = 0;
+
+    const sheetContent = (
+      <div className="bg-white font-sans text-slate-900 w-full text-[11px] leading-snug">
+        {/* Kop Surat Resmi SPPG */}
+        <div className="border-b-2 border-slate-900 pb-3 mb-4 flex items-start justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <SppgLogo size="md" variant="color" showText={false} />
             <KopText />
           </div>
-
-          <div className="text-right text-[11px] text-slate-500 space-y-0.5">
-            <div>
-              Tanggal Cetak: <span className="font-semibold text-slate-700">{printDate}</span>
-            </div>
-            <div>
-              Operator: <span className="font-semibold text-slate-700">{currentUser?.name || 'Petugas SPPG'}</span>
-            </div>
+          <div className="text-right text-[10px] text-slate-600 font-mono tabular-nums shrink-0 space-y-0.5">
+            <div>Dicetak: {printDate}</div>
+            <div>Jumlah: {totalStaff} karyawan</div>
           </div>
         </div>
 
-        {/* Judul Dokumen & Identitas Filter */}
-        <div className="text-center my-4">
-          <h2 className="text-sm font-bold text-slate-900 tracking-tight">
-            LAPORAN DATA INDUK & MASTER KARYAWAN
-          </h2>
-          <div className="inline-flex flex-wrap items-center justify-center gap-2 mt-2 px-3 py-1 bg-slate-100 rounded-lg text-xs font-semibold text-slate-700 border border-slate-200">
-            <span>Per Tanggal: {printDate}</span>
-            <span>• Bagian: {empPrintDept === 'ALL' ? 'Semua bagian' : empPrintDept}</span>
-            <span>• Status: {empPrintStatus === 'ALL' ? 'Semua Status' : empPrintStatus}</span>
-            {empPrintSearch.trim() && <span>• Cari: &ldquo;{empPrintSearch}&rdquo;</span>}
-          </div>
+        {/* Judul Dokumen */}
+        <div className="text-center mb-4">
+          <h2 className="text-sm font-bold text-slate-900">Daftar Induk Karyawan</h2>
+          <p className="text-[11px] text-slate-600 mt-0.5">{filterMeta}</p>
         </div>
 
-        {/* Bagian A: Ringkasan Distribusi Karyawan per Divisi */}
-        <div className="mb-6">
-          <div className="font-bold text-xs text-slate-800 mb-2 flex items-center justify-between border-b border-slate-200 pb-1">
-            <span>A. Jumlah Karyawan per Bagian</span>
-            <span className="text-[11px] font-normal text-slate-500">
-              Distribusi status kepegawaian
-            </span>
-          </div>
-
-          <table className="w-full text-left text-xs border border-slate-300 border-collapse">
-            <thead>
-              <tr className="bg-slate-100 border-b border-slate-300 text-slate-700 font-semibold">
-                <th className="py-2 px-2.5 border-r border-slate-300 text-center w-10">No</th>
-                <th className="py-2 px-3 border-r border-slate-300">Bagian</th>
-                <th className="py-2 px-3 border-r border-slate-300 text-center w-24">Staf Tetap</th>
-                <th className="py-2 px-3 border-r border-slate-300 text-center w-24">Staf Kontrak</th>
-                <th className="py-2 px-3 border-r border-slate-300 text-center w-28">Mitra / Relawan</th>
-                <th className="py-2 px-3 border-r border-slate-300 text-center w-24 font-bold">Total Staf</th>
-                <th className="py-2 px-3 text-right w-24">Porsi (%)</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-200 text-[11px]">
-              {departmentsToRender.map((dept, idx) => {
-                const deptEmps = targetEmployees.filter(e => e.department === dept);
-                const tetap = deptEmps.filter(e => e.employmentType === 'Tetap').length;
-                const kontrak = deptEmps.filter(e => e.employmentType === 'Kontrak').length;
-                const relawan = deptEmps.filter(e => e.employmentType === 'Relawan / Mitra Harian').length;
-                const tot = deptEmps.length;
-                const pct = totalStaff > 0 ? Math.round((tot / totalStaff) * 100) : 0;
-
-                return (
-                  <tr key={dept} className="hover:bg-slate-50">
-                    <td className="py-2 px-2.5 border-r border-slate-300 text-center text-slate-500 font-mono">{idx + 1}</td>
-                    <td className="py-2 px-3 border-r border-slate-300 font-semibold text-slate-800">{dept}</td>
-                    <td className="py-2 px-3 border-r border-slate-300 text-center font-mono">{tetap}</td>
-                    <td className="py-2 px-3 border-r border-slate-300 text-center font-mono">{kontrak}</td>
-                    <td className="py-2 px-3 border-r border-slate-300 text-center font-mono">{relawan}</td>
-                    <td className="py-2 px-3 border-r border-slate-300 text-center font-mono font-bold text-slate-900 bg-slate-50">{tot}</td>
-                    <td className="py-2 px-3 text-right font-mono text-slate-700">{pct}%</td>
-                  </tr>
-                );
-              })}
-              <tr className="bg-slate-100 font-bold border-t-2 border-slate-300 text-slate-900">
-                <td colSpan={2} className="py-2 px-3 border-r border-slate-300 text-right">
-                  Total Akumulasi Personil:
-                </td>
-                <td className="py-2 px-3 border-r border-slate-300 text-center font-mono">{tetapStaff}</td>
-                <td className="py-2 px-3 border-r border-slate-300 text-center font-mono">{kontrakStaff}</td>
-                <td className="py-2 px-3 border-r border-slate-300 text-center font-mono">{relawanStaff}</td>
-                <td className="py-2 px-3 border-r border-slate-300 text-center font-mono font-bold text-emerald-800 bg-emerald-50">{totalStaff}</td>
-                <td className="py-2 px-3 text-right font-mono">100%</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-
-        {/* Bagian B: Rincian Data Karyawan per Divisi (Dipisahkan per Divisi) */}
-        <div className="space-y-6">
-          <div className="font-bold text-xs text-slate-800 border-b border-slate-200 pb-1">
-            <span>B. Rincian Karyawan per Bagian</span>
-          </div>
-
-          {departmentsToRender.map((dept, deptIdx) => {
-            const deptEmps = targetEmployees.filter(e => e.department === dept);
-            if (deptEmps.length === 0) return null;
-
-            return (
-              <div key={dept} className="space-y-2">
-                <div className="flex items-center justify-between text-xs font-bold bg-slate-100 px-3 py-1.5 rounded border border-slate-200">
-                  <span className="text-slate-800">
-                    {deptIdx + 1}. {dept} ({deptEmps.length} karyawan)
-                  </span>
-                  <span className="text-slate-600 text-[11px] font-medium">
-                    Tetap: {deptEmps.filter(e => e.employmentType === 'Tetap').length} •
-                    Kontrak: {deptEmps.filter(e => e.employmentType === 'Kontrak').length} •
-                    Relawan/Mitra: {deptEmps.filter(e => e.employmentType === 'Relawan / Mitra Harian').length}
-                  </span>
-                </div>
-
-                <table className="w-full text-left text-[10px] border border-slate-300 border-collapse">
-                  <thead>
-                    <tr className="bg-slate-50 border-b border-slate-300 text-slate-600 font-semibold">
-                      <th className="py-1.5 px-2 border-r border-slate-300 text-center w-7">No</th>
-                      <th className="py-1.5 px-2.5 border-r border-slate-300 font-mono w-24">NIP / ID</th>
-                      <th className="py-1.5 px-3 border-r border-slate-300">Nama Lengkap</th>
-                      <th className="py-1.5 px-2 border-r border-slate-300 text-center w-8">L/P</th>
-                      <th className="py-1.5 px-2.5 border-r border-slate-300 w-32">Jabatan / Posisi</th>
-                      <th className="py-1.5 px-2.5 border-r border-slate-300 w-28">Status Kerja</th>
-                      <th className="py-1.5 px-2.5 border-r border-slate-300 w-28">Shift Kerja</th>
-                      <th className="py-1.5 px-2.5 border-r border-slate-300 font-mono w-28">Kontak / HP</th>
-                      <th className="py-1.5 px-3 border-r border-slate-300">Domisili</th>
-                      <th className="py-1.5 px-2 text-center w-16">Status</th>
+        {/* Ringkasan per Bagian (hanya saat menampilkan lebih dari satu bagian) */}
+        {showDeptSummary && (
+          <section className="mb-5">
+            <h3 className="text-xs font-bold text-slate-900 mb-1.5">A. Ringkasan per Bagian</h3>
+            <table className="w-full text-left text-[10.5px] border border-slate-700 border-collapse">
+              <thead>
+                <tr>
+                  <DotTh className="py-1.5 px-2 border border-slate-700 text-center w-8">No</DotTh>
+                  <DotTh className="py-1.5 px-2.5 border border-slate-700">Bagian</DotTh>
+                  <DotTh className="py-1.5 px-2 border border-slate-700 text-right w-16">Tetap</DotTh>
+                  <DotTh className="py-1.5 px-2 border border-slate-700 text-right w-16">Kontrak</DotTh>
+                  <DotTh className="py-1.5 px-2 border border-slate-700 text-right w-20">Mitra</DotTh>
+                  <DotTh className="py-1.5 px-2 border border-slate-700 text-right w-16">Total</DotTh>
+                </tr>
+              </thead>
+              <tbody>
+                {departmentsToRender.map((dept, idx) => {
+                  const deptEmps = targetEmployees.filter(e => e.department === dept);
+                  const tetap = deptEmps.filter(e => e.employmentType === 'Tetap').length;
+                  const kontrak = deptEmps.filter(e => e.employmentType === 'Kontrak').length;
+                  const relawan = deptEmps.filter(e => e.employmentType === 'Relawan / Mitra Harian').length;
+                  return (
+                    <tr key={dept} className="break-inside-avoid">
+                      <td className="py-1 px-2 border border-slate-700/70 text-center font-mono text-slate-700">{idx + 1}</td>
+                      <td className="py-1 px-2.5 border border-slate-700/70 font-medium text-slate-900">{dept}</td>
+                      <td className="py-1 px-2 border border-slate-700/70 text-right font-mono tabular-nums">{tetap}</td>
+                      <td className="py-1 px-2 border border-slate-700/70 text-right font-mono tabular-nums">{kontrak}</td>
+                      <td className="py-1 px-2 border border-slate-700/70 text-right font-mono tabular-nums">{relawan}</td>
+                      <td className="py-1 px-2 border border-slate-700/70 text-right font-mono tabular-nums font-bold">{deptEmps.length}</td>
                     </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {deptEmps.map((emp, rIdx) => (
-                      <tr key={emp.id} className="hover:bg-slate-50/60">
-                        <td className="py-1.5 px-2 border-r border-slate-300 text-center text-slate-400">{rIdx + 1}</td>
-                        <td className="py-1.5 px-2.5 border-r border-slate-300 font-mono text-slate-700">{emp.nip}</td>
-                        <td className="py-1.5 px-3 border-r border-slate-300 font-semibold text-slate-900">{emp.name}</td>
-                        <td className="py-1.5 px-2 border-r border-slate-300 text-center font-mono text-slate-600">{emp.gender}</td>
-                        <td className="py-1.5 px-2.5 border-r border-slate-300 text-slate-700">{emp.position}</td>
-                        <td className="py-1.5 px-2.5 border-r border-slate-300 text-slate-700">{emp.employmentType}</td>
-                        <td className="py-1.5 px-2.5 border-r border-slate-300 text-slate-600 text-[9px]">{emp.shift}</td>
-                        <td className="py-1.5 px-2.5 border-r border-slate-300 font-mono text-slate-700">{emp.phone || '-'}</td>
-                        <td className="py-1.5 px-3 border-r border-slate-300 text-slate-600 truncate max-w-xs">{emp.address || '-'}</td>
-                        <td className="py-1.5 px-2 text-center font-semibold">
-                          {emp.status === 'AKTIF' ? (
-                            <span className="text-emerald-700">Aktif</span>
-                          ) : emp.status === 'CUTI' ? (
-                            <span className="text-amber-700">Cuti</span>
-                          ) : (
-                            <span className="text-rose-700">Nonaktif</span>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            );
-          })}
-        </div>
+                  );
+                })}
+              </tbody>
+              <tfoot>
+                <tr className="bg-slate-100 font-bold text-slate-900">
+                  <td colSpan={2} className="py-1.5 px-2.5 border border-slate-700 text-right">Total</td>
+                  <td className="py-1.5 px-2 border border-slate-700 text-right font-mono tabular-nums">{tetapStaff}</td>
+                  <td className="py-1.5 px-2 border border-slate-700 text-right font-mono tabular-nums">{kontrakStaff}</td>
+                  <td className="py-1.5 px-2 border border-slate-700 text-right font-mono tabular-nums">{relawanStaff}</td>
+                  <td className="py-1.5 px-2 border border-slate-700 text-right font-mono tabular-nums">{totalStaff}</td>
+                </tr>
+              </tfoot>
+            </table>
+          </section>
+        )}
 
-        {/* Lembar Pengesahan Dokumen / Tanda Tangan */}
-        <div className="pt-6 border-t border-slate-300 text-xs mt-8 print:mt-6">
-          <DocSignatureToggle doc="absensi" className="mb-3" />
-          <div className="grid grid-cols-3 gap-6 text-center">
-            <div>
-              <div className="text-slate-500">Dibuat Oleh,</div>
-              <div className="font-semibold text-slate-800">Petugas Personalia / HRD</div>
-              <div className="h-16 flex items-end justify-center font-bold text-slate-900">
-                ({currentUser?.name || 'Petugas SPPG'})
-              </div>
+        {/* Daftar Karyawan Terpadu (6 kolom proporsional untuk A4 tegak) */}
+        <section>
+          <h3 className="text-xs font-bold text-slate-900 mb-1.5">
+            {showDeptSummary ? 'B. Rincian Karyawan' : 'Daftar Karyawan'}
+          </h3>
+
+          {totalStaff === 0 ? (
+            <p className="py-8 text-center text-xs text-slate-600 border border-slate-300">
+              Tidak ada karyawan yang cocok dengan filter cetak.
+            </p>
+          ) : (
+            <table className="w-full text-left text-[10.5px] border border-slate-700 border-collapse">
+              <thead className="table-header-group">
+                <tr>
+                  <DotTh className="py-1.5 px-1.5 border border-slate-700 text-center w-8">No</DotTh>
+                  <DotTh className="py-1.5 px-2 border border-slate-700">Nama & NIP</DotTh>
+                  <DotTh className="py-1.5 px-2 border border-slate-700">Jabatan & Shift</DotTh>
+                  <DotTh className="py-1.5 px-2 border border-slate-700 w-24">Kepegawaian</DotTh>
+                  <DotTh className="py-1.5 px-2 border border-slate-700">Kontak & Domisili</DotTh>
+                  <DotTh className="py-1.5 px-1.5 border border-slate-700 text-center w-16">Status</DotTh>
+                </tr>
+              </thead>
+              <tbody>
+                {departmentsToRender.map(dept => {
+                  const deptEmps = targetEmployees.filter(e => e.department === dept);
+                  if (deptEmps.length === 0) return null;
+
+                  return (
+                    <React.Fragment key={dept}>
+                      {departmentsToRender.length > 1 && (
+                        <tr className="bg-slate-50 break-after-avoid">
+                          <td colSpan={6} className="py-1.5 px-2 border border-slate-700 font-bold text-slate-900">
+                            {dept}{' '}
+                            <span className="font-normal text-slate-600">({deptEmps.length} orang)</span>
+                          </td>
+                        </tr>
+                      )}
+                      {deptEmps.map(emp => {
+                        runningNo += 1;
+                        return (
+                          <tr key={emp.id} className="break-inside-avoid align-top">
+                            <td className="py-1.5 px-1.5 border border-slate-700/70 text-center font-mono text-slate-700">
+                              {runningNo}
+                            </td>
+                            <td className="py-1.5 px-2 border border-slate-700/70">
+                              <div className="font-semibold text-slate-900">{emp.name}</div>
+                              <div className="text-[9.5px] font-mono text-slate-600">
+                                {emp.nip}{emp.gender ? ` · ${emp.gender}` : ''}
+                              </div>
+                            </td>
+                            <td className="py-1.5 px-2 border border-slate-700/70">
+                              <div className="text-slate-900">{emp.position || '-'}</div>
+                              {emp.shift && (
+                                <div className="text-[9.5px] text-slate-600">{emp.shift}</div>
+                              )}
+                            </td>
+                            <td className="py-1.5 px-2 border border-slate-700/70 text-slate-800 whitespace-nowrap">
+                              {shortEmployment(emp.employmentType)}
+                            </td>
+                            <td className="py-1.5 px-2 border border-slate-700/70">
+                              <div className="font-mono text-slate-800">{emp.phone || '-'}</div>
+                              {emp.address && (
+                                <div className="text-[9.5px] text-slate-600 leading-tight mt-0.5">{emp.address}</div>
+                              )}
+                            </td>
+                            <td className="py-1.5 px-1.5 border border-slate-700/70 text-center font-semibold">
+                              <span
+                                className={
+                                  emp.status === 'AKTIF'
+                                    ? 'text-slate-900'
+                                    : emp.status === 'CUTI'
+                                    ? 'text-amber-800'
+                                    : 'text-rose-700'
+                                }
+                              >
+                                {emp.status === 'AKTIF' ? 'Aktif' : emp.status === 'CUTI' ? 'Cuti' : 'Nonaktif'}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </React.Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </section>
+
+        {/* Blok Tanda Tangan Sejajar */}
+        <div className="mt-8 print:mt-6 pt-4 grid grid-cols-3 gap-6 text-center text-[11px] break-inside-avoid">
+          <div className="flex flex-col">
+            <div className="text-slate-600">Dibuat oleh,</div>
+            <div className="font-semibold text-slate-900">Petugas Personalia</div>
+            <div className="h-20" />
+            <div className="font-bold underline underline-offset-2 text-slate-900">
+              {currentUser?.name || 'Petugas SPPG'}
             </div>
+          </div>
 
-            <div>
-              <div className="text-slate-500">Diverifikasi Oleh,</div>
-              <div className="font-semibold text-slate-800">Koordinator Operasional SPPG</div>
-              <div className="h-24 flex flex-col items-center justify-end font-bold text-slate-900">
-                <OfficerSignatureImg doc="absensi" officer="KOORDINATOR" className="h-16" />
-                ({signerName('KOORDINATOR')})
-              </div>
+          <div className="flex flex-col">
+            <div className="text-slate-600">Diverifikasi oleh,</div>
+            <div className="font-semibold text-slate-900">Koordinator Operasional</div>
+            <div className="h-20 flex items-center justify-center">
+              <OfficerSignatureImg doc="absensi" officer="KOORDINATOR" className="h-16" />
             </div>
+            <div className="font-bold underline underline-offset-2 text-slate-900">
+              {signerName('KOORDINATOR')}
+            </div>
+          </div>
 
-            <div>
-              <div className="text-slate-500">Mengetahui & Menyetujui,</div>
-              <div className="font-semibold text-slate-800">Kepala SPPG Malang Tumpang Jeru</div>
-              <div className="h-24 flex flex-col items-center justify-end font-bold text-slate-900">
-                <OfficerSignatureImg doc="absensi" officer="KEPALA_SPPG" className="h-16" />
-                ({signerName('KEPALA_SPPG')})
-              </div>
+          <div className="flex flex-col">
+            <div className="text-slate-600">Mengetahui,</div>
+            <div className="font-semibold text-slate-900">Kepala SPPG Malang Tumpang Jeru</div>
+            <div className="h-20 flex items-center justify-center">
+              <OfficerSignatureImg doc="absensi" officer="KEPALA_SPPG" className="h-16" />
+            </div>
+            <div className="font-bold underline underline-offset-2 text-slate-900">
+              {signerName('KEPALA_SPPG')}
             </div>
           </div>
         </div>
       </div>
     );
+
+    if (!isPrintTarget) return sheetContent;
+
+    return (
+      <div id="print-employees-sheet" className="bg-white w-full">
+        <table className="w-full border-collapse">
+          <thead className="table-header-group">
+            <tr>
+              <td className="h-[10mm] p-0 border-0" />
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td className="px-[10mm] py-0 border-0">{sheetContent}</td>
+            </tr>
+          </tbody>
+          <tfoot className="table-footer-group">
+            <tr>
+              <td className="h-[10mm] p-0 border-0" />
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+    );
   };
+
+  const isPrintingManualSheet = !isPosterOpen && isManualAttPrintOpen;
+  const isPrintingEmployeesSheet =
+    !isPosterOpen &&
+    !isPrintingManualSheet &&
+    (isPrintEmployeesOpen || (!isPrintAttendanceOpen && activeTab === 'EMPLOYEES'));
+  const isRangeAttendancePrint =
+    !isPosterOpen && !isPrintingManualSheet && !isPrintingEmployeesSheet && attPrintMode === 'RANGE';
 
   return (
     <div className="space-y-5">
@@ -1589,19 +1645,21 @@ export const EmployeeAttendanceModule: React.FC<{ initialTab?: EmployeeTab }> = 
       <style>{`
         @media print {
           @page {
-            size: ${!isPosterOpen && attPrintMode === 'RANGE' ? 'A4 landscape' : 'A4 portrait'};
-            margin: ${!isPosterOpen && attPrintMode === 'RANGE' ? '5mm 6mm' : '8mm 10mm'};
+            size: ${isPrintingManualSheet || isRangeAttendancePrint ? 'A4 landscape' : 'A4 portrait'};
+            margin: ${isPrintingManualSheet || isPrintingEmployeesSheet ? '0' : isRangeAttendancePrint ? '5mm 6mm' : '8mm 10mm'};
           }
           body * {
             visibility: hidden;
           }
           #print-attendance-sheet, #print-attendance-sheet *,
           #print-employees-sheet, #print-employees-sheet *,
+          #print-manual-attendance-sheet, #print-manual-attendance-sheet *,
           #print-attendance-poster, #print-attendance-poster * {
             visibility: visible;
           }
           #print-attendance-sheet,
           #print-employees-sheet,
+          #print-manual-attendance-sheet,
           #print-attendance-poster {
             position: absolute;
             left: 0;
@@ -1823,6 +1881,13 @@ export const EmployeeAttendanceModule: React.FC<{ initialTab?: EmployeeTab }> = 
                       setIsPrintAttendanceOpen(true);
                     },
                   },
+                  {
+                    id: 'att-print-manual',
+                    label: 'Cetak Absensi Manual (2 Mingguan)',
+                    description: 'Lembar daftar hadir kosong per divisi & periode otomatis',
+                    icon: FileText,
+                    onClick: () => openManualAttPrint(),
+                  },
                   { id: 'att-excel', label: 'Ekspor ke Excel (.xlsx)', icon: FileSpreadsheet, onClick: handleExportAttendanceExcel },
                   { id: 'att-manual', label: 'Catat Absensi Manual', icon: Plus, onClick: handleOpenSingleAtt, dividerAbove: true },
                   {
@@ -1970,242 +2035,305 @@ export const EmployeeAttendanceModule: React.FC<{ initialTab?: EmployeeTab }> = 
           TAB 2: MASTER DATA KARYAWAN (DAFTAR STAF)
       ========================================================================= */}
       {activeTab === 'EMPLOYEES' && (
-        <div className="space-y-5">
-          {/* Sebaran Staf Per Departemen */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-            {departmentOptions.map(dept => {
-              const count = employees.filter(e => e.department === dept && e.status === 'AKTIF').length;
-              return (
-                <div key={dept} className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-2xs">
-                  <div className="text-[11px] font-semibold text-slate-500 truncate">{dept}</div>
-                  <div className="text-xl font-bold text-slate-900 mt-1 tabular-nums">
-                    {count} <span className="text-xs font-normal text-slate-400">staf</span>
-                  </div>
-                </div>
-              );
-            })}
+        <div className="space-y-4">
+          {/* Sebaran staf aktif per bagian (strip terpadu, klik untuk menyaring) */}
+          <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+            <div className="grid grid-cols-2 sm:grid-cols-4 divide-x divide-y divide-slate-200">
+              {departmentOptions
+                .filter(dept => selectedDept === dept || employees.some(e => e.department === dept && e.status === 'AKTIF'))
+                .map(dept => {
+                const count = employees.filter(e => e.department === dept && e.status === 'AKTIF').length;
+                const isSelected = selectedDept === dept;
+                return (
+                  <button
+                    key={dept}
+                    type="button"
+                    aria-pressed={isSelected}
+                    onClick={() => setSelectedDept(isSelected ? 'ALL' : dept)}
+                    className={`text-left px-3.5 py-2.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-600 ${
+                      isSelected ? 'bg-emerald-50/70' : 'hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className={`text-[11px] font-medium truncate ${isSelected ? 'text-emerald-800' : 'text-slate-600'}`}>
+                      {dept}
+                    </div>
+                    <div className="mt-0.5 flex items-baseline gap-1.5">
+                      <span className="text-lg font-bold text-slate-900 tabular-nums">{count}</span>
+                      <span className="text-[11px] text-slate-600">aktif</span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
-          {/* Toolbar Master Karyawan */}
-          <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-            <div className="flex flex-wrap items-center gap-2 flex-1">
-              <div className="relative w-full sm:w-44 md:w-52 focus-within:sm:w-60 transition-all">
-                <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-                <input
-                  type="text"
-                  placeholder="Cari staf / NIP..."
-                  value={searchQuery}
-                  onChange={e => setSearchQuery(e.target.value)}
-                  className="w-full pl-8 pr-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-800 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-1 focus:ring-emerald-500 transition-colors"
-                />
+          {/* Kartu Terpadu: Toolbar + Tabel Master Karyawan */}
+          <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+            {/* Toolbar Master Karyawan */}
+            <div className="px-4 py-3 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-2 flex-1">
+                <div className="relative w-full sm:w-56">
+                  <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500 pointer-events-none" />
+                  <input
+                    type="search"
+                    placeholder="Cari nama, NIP, jabatan..."
+                    aria-label="Cari karyawan"
+                    value={searchQuery}
+                    onChange={e => setSearchQuery(e.target.value)}
+                    className="w-full pl-8 pr-2.5 min-h-[44px] sm:min-h-[30px] bg-white border border-slate-300 rounded-lg text-xs text-slate-900 placeholder:text-slate-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+                  />
+                </div>
+
+                <Select
+                  size="sm"
+                  aria-label="Filter bagian"
+                  value={selectedDept}
+                  onChange={e => setSelectedDept(e.target.value)}
+                >
+                  <option value="ALL">Semua bagian</option>
+                  {departmentOptions.map(d => (
+                    <option key={d} value={d}>
+                      {d}
+                    </option>
+                  ))}
+                </Select>
+
+                <Select
+                  size="sm"
+                  aria-label="Filter status"
+                  value={selectedStatus}
+                  onChange={e => setSelectedStatus(e.target.value)}
+                >
+                  <option value="ALL">Semua status</option>
+                  <option value="AKTIF">Aktif</option>
+                  <option value="CUTI">Cuti</option>
+                  <option value="NONAKTIF">Nonaktif</option>
+                </Select>
+
+                {(searchQuery.trim() || selectedDept !== 'ALL' || selectedStatus !== 'ALL') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setSelectedDept('ALL');
+                      setSelectedStatus('ALL');
+                    }}
+                    className="px-2 min-h-[44px] sm:min-h-[30px] text-xs font-medium text-slate-600 hover:text-slate-900 underline underline-offset-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 rounded"
+                  >
+                    Reset filter
+                  </button>
+                )}
               </div>
 
-              <Select size="sm"
-                value={selectedDept}
-                onChange={e => setSelectedDept(e.target.value)}>
-                <option value="ALL">Semua Dept</option>
-                {departmentOptions.map(d => (
-                  <option key={d} value={d}>
-                    {d}
-                  </option>
-                ))}
-              </Select>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <ActionDropdown
+                  splitAction={{
+                    label: 'Tambah Karyawan',
+                    icon: Plus,
+                    onClick: handleOpenAddEmployee,
+                    title: 'Daftarkan karyawan baru ke master data',
+                    variant: 'emerald',
+                  }}
+                  header="Pilihan kelola & aksi"
+                  widthClass="w-64"
+                  items={[
+                    { id: 'emp-add', label: 'Tambah Karyawan Baru', description: 'Daftarkan personil baru ke master data', icon: Plus, onClick: handleOpenAddEmployee },
+                    {
+                      id: 'emp-quick-att',
+                      label: 'Presensi Cepat 1-Klik',
+                      description: 'Presensi serentak seluruh staf hari ini',
+                      icon: UserCheck,
+                      onClick: () => {
+                        setActiveTab('ATTENDANCE');
+                        handleOpenQuickAttendance();
+                      },
+                    },
+                    {
+                      id: 'emp-manual-att',
+                      label: 'Catat Absensi Manual',
+                      description: 'Input kehadiran staf secara individu',
+                      icon: UserCheck,
+                      onClick: () => {
+                        setActiveTab('ATTENDANCE');
+                        handleOpenSingleAtt();
+                      },
+                    },
+                  ]}
+                />
 
-              <Select size="sm"
-                value={selectedStatus}
-                onChange={e => setSelectedStatus(e.target.value)}>
-                <option value="ALL">Semua Status</option>
-                <option value="AKTIF">Aktif</option>
-                <option value="CUTI">Cuti</option>
-                <option value="NONAKTIF">Nonaktif</option>
-              </Select>
+                <button
+                  type="button"
+                  onClick={() => openManualAttPrint()}
+                  className={BTN_SECONDARY}
+                  title="Cetak lembar daftar hadir manual per divisi dan periode 2 mingguan"
+                >
+                  <FileText className="w-3.5 h-3.5 text-slate-600" />
+                  <span>Absensi Manual</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEmpPrintDept(selectedDept);
+                    setEmpPrintStatus(selectedStatus);
+                    setEmpPrintSearch(searchQuery);
+                    setIsPrintEmployeesOpen(true);
+                  }}
+                  className={BTN_SECONDARY}
+                  title="Cetak daftar induk karyawan"
+                >
+                  <Printer className="w-3.5 h-3.5 text-slate-600" />
+                  <span>Cetak Master</span>
+                </button>
+              </div>
             </div>
 
-            <div className="flex items-center gap-1.5 shrink-0">
-              {/* Split Button: Primary Tambah Karyawan + Dropdown for Other Tools */}
-              <ActionDropdown
-                splitAction={{
-                  label: 'Tambah Karyawan',
-                  icon: Plus,
-                  onClick: handleOpenAddEmployee,
-                  title: 'Daftarkan karyawan baru ke master data',
-                  variant: 'emerald',
-                }}
-                header="Pilihan kelola & aksi"
-                widthClass="w-64"
-                items={[
-                  { id: 'emp-add', label: 'Tambah Karyawan Baru', description: 'Daftarkan personil baru ke master data', icon: Plus, onClick: handleOpenAddEmployee },
-                  {
-                    id: 'emp-quick-att',
-                    label: 'Presensi Cepat 1-Klik',
-                    description: 'Presensi serentak seluruh staf hari ini',
-                    icon: UserCheck,
-                    onClick: () => {
-                      setActiveTab('ATTENDANCE');
-                      handleOpenQuickAttendance();
-                    },
-                  },
-                  {
-                    id: 'emp-manual-att',
-                    label: 'Catat Absensi Manual',
-                    description: 'Input kehadiran staf secara individu',
-                    icon: UserCheck,
-                    onClick: () => {
-                      setActiveTab('ATTENDANCE');
-                      handleOpenSingleAtt();
-                    },
-                  },
-                ]}
-              />
-
-              {/* Cetak Master */}
-              <button
-                type="button"
-                onClick={() => {
-                  setEmpPrintDept(selectedDept);
-                  setEmpPrintStatus(selectedStatus);
-                  setEmpPrintSearch(searchQuery);
-                  setIsPrintEmployeesOpen(true);
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 shadow-2xs transition-colors cursor-pointer shrink-0"
-                title="Cetak berkas resmi data induk / master karyawan"
-              >
-                <Printer className="w-3.5 h-3.5 text-slate-500" />
-                <span>Cetak Master</span>
-              </button>
-
-              {/* Ekspor Excel */}
-              <button
-                type="button"
-                onClick={handleExportEmployeesExcel}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 shadow-2xs transition-colors cursor-pointer shrink-0"
-                title="Unduh master data karyawan format Excel (.xlsx)"
-              >
-                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
-                <span>Ekspor Excel</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Tabel Master Karyawan */}
-          <div className="bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden">
+            {/* Tabel Master Karyawan */}
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
-                <thead className="bg-slate-100/75 text-slate-600 font-semibold border-b border-slate-200">
+                <thead className="bg-slate-50 text-slate-700 font-semibold border-b border-slate-200">
                   <tr>
-                    <th className="py-2.5 px-4 w-12 text-center">No</th>
-                    <th className="py-2.5 px-4">Nama Lengkap & NIP</th>
-                    <th className="py-2.5 px-4">Departemen & Posisi</th>
-                    <th className="py-2.5 px-4">Status Kerja & Shift</th>
-                    <th className="py-2.5 px-4">Kontak WhatsApp</th>
-                    <th className="py-2.5 px-4">Alamat Domisili</th>
-                    <th className="py-2.5 px-4 text-center">Status</th>
-                    <th className="py-2.5 px-4 text-center">Aksi</th>
+                    <th className="py-2.5 pl-4 pr-2 w-10 text-center">No</th>
+                    <th className="py-2.5 px-3">Karyawan</th>
+                    <th className="py-2.5 px-3">Jabatan & Bagian</th>
+                    <th className="py-2.5 px-3">Kepegawaian</th>
+                    <th className="py-2.5 px-3">Kontak & Domisili</th>
+                    <th className="py-2.5 px-3 w-24">Status</th>
+                    <th className="py-2.5 pl-3 pr-4 text-right w-40">Aksi</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {filteredEmployees.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="py-10 text-center text-slate-400">
+                      <td colSpan={7} className="py-10 text-center text-slate-600">
                         Tidak ada karyawan yang sesuai kriteria filter.
                       </td>
                     </tr>
                   ) : (
-                    filteredEmployees.map((emp, idx) => (
-                      <tr key={emp.id} className="hover:bg-slate-50/80 transition-colors">
-                        <td className="py-3 px-4 text-center text-slate-400 font-mono text-[11px]">
-                          {idx + 1}
-                        </td>
-                        <td className="py-3 px-4">
-                          <div className="flex items-center gap-2.5">
-                            <div className="w-8 h-8 rounded-full bg-slate-100 text-slate-800 font-bold flex items-center justify-center text-xs shrink-0 border border-slate-200">
-                              {emp.name.charAt(0)}
+                    filteredEmployees.map((emp, idx) => {
+                      const linkedAccount = accountByEmployee.get(emp.id);
+                      const employmentLabel =
+                        emp.employmentType === 'Relawan / Mitra Harian' ? 'Mitra / Relawan' : emp.employmentType;
+                      const metaParts = [
+                        emp.nip,
+                        emp.gender,
+                        emp.nik ? `NIK ${emp.nik}` : '',
+                      ].filter(Boolean);
+
+                      return (
+                        <tr key={emp.id} className="hover:bg-slate-50/70 transition-colors align-middle">
+                          <td className="py-3 pl-4 pr-2 text-center text-slate-600 font-mono tabular-nums text-[11px]">
+                            {idx + 1}
+                          </td>
+                          <td className="py-3 px-3">
+                            <div className="font-semibold text-slate-900">{emp.name}</div>
+                            <div className="text-[11px] font-mono text-slate-600 mt-0.5">
+                              {metaParts.join(' · ')}
                             </div>
-                            <div>
-                              <div className="font-semibold text-slate-900 flex items-center gap-1.5">
-                                {emp.name}
-                                <span className="text-[10px] px-1.5 py-0.2 rounded font-mono bg-slate-100 text-slate-600 border border-slate-200">
-                                  {emp.gender}
-                                </span>
+                            {linkedAccount && (
+                              <div className="text-[11px] text-slate-600 mt-0.5">
+                                Akun: <span className="font-medium text-slate-800">{ROLE_INFO[linkedAccount.role]?.label}</span>
                               </div>
-                              <div className="text-[10px] font-mono text-slate-400">{emp.nip} • NIK: {emp.nik || '-'}</div>
-                              {accountByEmployee.get(emp.id) && (
-                                <div className="text-[11px] text-emerald-800 font-medium">
-                                  Akun: {ROLE_INFO[accountByEmployee.get(emp.id)!.role]?.label}
-                                </div>
-                              )}
+                            )}
+                          </td>
+                          <td className="py-3 px-3">
+                            <div className="font-medium text-slate-900">{emp.position || '-'}</div>
+                            <div className="text-[11px] text-slate-600 mt-0.5">{emp.department}</div>
+                          </td>
+                          <td className="py-3 px-3">
+                            <div className="text-slate-800 whitespace-nowrap">{employmentLabel}</div>
+                            {emp.shift && (
+                              <div className="text-[11px] text-slate-600 font-mono tabular-nums mt-0.5">{emp.shift}</div>
+                            )}
+                          </td>
+                          <td className="py-3 px-3 max-w-[220px]">
+                            {emp.phone || emp.address ? (
+                              <>
+                                {emp.phone && (
+                                  <div className="font-mono text-slate-800 tabular-nums">{emp.phone}</div>
+                                )}
+                                {emp.address && (
+                                  <div className="text-[11px] text-slate-600 truncate mt-0.5" title={emp.address}>
+                                    {emp.address}
+                                  </div>
+                                )}
+                              </>
+                            ) : (
+                              <span className="text-slate-500">-</span>
+                            )}
+                          </td>
+                          <td className="py-3 px-3 whitespace-nowrap">
+                            <span
+                              className={`inline-flex items-center gap-1.5 text-xs ${
+                                emp.status === 'AKTIF'
+                                  ? 'text-slate-700'
+                                  : emp.status === 'CUTI'
+                                  ? 'text-amber-800 font-medium'
+                                  : 'text-rose-800 font-medium'
+                              }`}
+                            >
+                              <span
+                                aria-hidden="true"
+                                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                  emp.status === 'AKTIF'
+                                    ? 'bg-emerald-600'
+                                    : emp.status === 'CUTI'
+                                    ? 'bg-amber-500'
+                                    : 'bg-rose-600'
+                                }`}
+                              />
+                              {emp.status === 'AKTIF' ? 'Aktif' : emp.status === 'CUTI' ? 'Cuti' : 'Nonaktif'}
+                            </span>
+                          </td>
+                          <td className="py-3 pl-3 pr-4">
+                            <div className="flex items-center justify-end gap-0.5">
+                              <button
+                                type="button"
+                                onClick={() => setQrEmployee(emp)}
+                                aria-label={`QR absen ${emp.name}`}
+                                className="inline-flex items-center gap-1 px-2 min-h-[44px] sm:min-h-[30px] text-xs font-medium text-slate-700 hover:bg-slate-100 hover:text-slate-900 rounded-md transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+                                title="Lihat, unduh, atau bagikan QR absen"
+                              >
+                                <QrCode className="w-3.5 h-3.5 text-slate-600" />
+                                <span>QR</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEditEmployee(emp)}
+                                aria-label={`Ubah data ${emp.name}`}
+                                className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] sm:min-w-[30px] sm:min-h-[30px] text-slate-600 hover:text-emerald-700 hover:bg-slate-100 rounded-md transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+                                title="Ubah data karyawan"
+                              >
+                                <Edit2 className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteEmployee(emp)}
+                                aria-label={`Hapus data ${emp.name}`}
+                                className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] sm:min-w-[30px] sm:min-h-[30px] text-slate-600 hover:text-rose-700 hover:bg-rose-50 rounded-md transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+                                title="Hapus data karyawan"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
                             </div>
-                          </div>
-                        </td>
-                        <td className="py-3 px-4">
-                          <div className="font-semibold text-slate-800">{emp.position}</div>
-                          <div className="text-[10px] text-emerald-700 font-medium">{emp.department}</div>
-                        </td>
-                        <td className="py-3 px-4">
-                          <div className="font-medium text-slate-700">{emp.employmentType}</div>
-                          <div className="text-[10px] text-slate-400 font-mono">{emp.shift}</div>
-                        </td>
-                        <td className="py-3 px-4 font-mono text-slate-700">
-                          {emp.phone ? (
-                            <div className="flex items-center gap-1">
-                              <Phone className="w-3 h-3 text-slate-400" />
-                              <span>{emp.phone}</span>
-                            </div>
-                          ) : (
-                            <span className="text-slate-300">-</span>
-                          )}
-                        </td>
-                        <td className="py-3 px-4 text-slate-600 max-w-xs truncate">
-                          {emp.address || '-'}
-                        </td>
-                        <td className="py-3 px-4 text-center">
-                          <span
-                            className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                              emp.status === 'AKTIF'
-                                ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                                : emp.status === 'CUTI'
-                                ? 'bg-amber-50 text-amber-800 border border-amber-200'
-                                : 'bg-rose-50 text-rose-800 border border-rose-200'
-                            }`}
-                          >
-                            {emp.status}
-                          </span>
-                        </td>
-                        <td className="py-3 px-4 text-center">
-                          <div className="flex items-center justify-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => setQrEmployee(emp)}
-                              aria-label={`QR absen ${emp.name}`}
-                              className="inline-flex items-center gap-1 px-2 min-h-[44px] sm:min-h-[28px] text-[11px] font-medium text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-md cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
-                              title="Lihat, unduh, atau bagikan QR absen"
-                            >
-                              <QrCode className="w-3.5 h-3.5 text-slate-500" />
-                              QR absen
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleOpenEditEmployee(emp)}
-                              className="p-1 text-slate-500 hover:text-emerald-700 hover:bg-slate-100 rounded transition-colors cursor-pointer"
-                              title="Ubah data karyawan"
-                            >
-                              <Edit2 className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteEmployee(emp)}
-                              className="p-1 text-slate-500 hover:text-rose-700 hover:bg-slate-100 rounded transition-colors cursor-pointer"
-                              title="Hapus data karyawan"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>
+            </div>
+
+            {/* Footer ringkas */}
+            <div className="px-4 py-2.5 border-t border-slate-200 bg-slate-50/60 text-[11px] text-slate-600 flex items-center justify-between">
+              <span>
+                Menampilkan <span className="font-semibold text-slate-800 tabular-nums">{filteredEmployees.length}</span> dari{' '}
+                <span className="font-semibold text-slate-800 tabular-nums">{employees.length}</span> karyawan
+              </span>
+              {selectedDept !== 'ALL' && (
+                <span>Bagian: <span className="font-medium text-slate-800">{selectedDept}</span></span>
+              )}
             </div>
           </div>
         </div>
@@ -2887,10 +3015,11 @@ export const EmployeeAttendanceModule: React.FC<{ initialTab?: EmployeeTab }> = 
           MODAL 6: MODAL CETAK & PRATINJAU MASTER KARYAWAN
       ========================================================================= */}
       {isPrintEmployeesOpen && (
+        <div className="no-print">
         <DialogShell
-          size="2xl"
-          title="Cetak data karyawan"
-          description="Daftar karyawan per bagian dengan kop SPPG. Di dialog cetak, pilih Save as PDF untuk menyimpan arsip."
+          size="xl"
+          title="Cetak Daftar Induk Karyawan"
+          description={`${getPrintableEmployees().length} karyawan · Pilih Save as PDF pada dialog cetak untuk menyimpan arsip.`}
           onClose={() => setIsPrintEmployeesOpen(false)}
           footer={
             <>
@@ -2899,69 +3028,73 @@ export const EmployeeAttendanceModule: React.FC<{ initialTab?: EmployeeTab }> = 
               </button>
               <button type="button" onClick={() => window.print()} className={BTN_PRIMARY}>
                 <Printer className="w-4 h-4" />
-                Cetak / simpan PDF
+                Cetak / PDF
               </button>
             </>
           }
         >
-              <div className="flex flex-wrap items-center gap-3 text-xs">
-                {/* Filter Divisi */}
-                <div className="flex items-center gap-1.5">
-                  <span className="text-slate-600 font-medium">Bagian:</span>
-                  <Select size="sm"
-                    value={empPrintDept}
-                    onChange={e => setEmpPrintDept(e.target.value)}>
-                    <option value="ALL">Semua bagian</option>
-                    {departmentOptions.map(d => (
-                      <option key={d} value={d}>
-                        {d}
-                      </option>
-                    ))}
-                  </Select>
-                </div>
+          {/* Kontrol filter & opsi tanda tangan (di luar kertas pratinjau) */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5 pb-3 border-b border-slate-200 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <Select
+                size="sm"
+                aria-label="Filter bagian"
+                value={empPrintDept}
+                onChange={e => setEmpPrintDept(e.target.value)}
+              >
+                <option value="ALL">Semua bagian</option>
+                {departmentOptions.map(d => (
+                  <option key={d} value={d}>
+                    {d}
+                  </option>
+                ))}
+              </Select>
 
-                {/* Filter Status Keaktifan */}
-                <div className="flex items-center gap-1.5">
-                  <span className="text-slate-600 font-medium">Status:</span>
-                  <Select size="sm"
-                    value={empPrintStatus}
-                    onChange={e => setEmpPrintStatus(e.target.value)}>
-                    <option value="ALL">Semua Status</option>
-                    <option value="AKTIF">Aktif</option>
-                    <option value="CUTI">Cuti</option>
-                    <option value="NONAKTIF">Nonaktif</option>
-                  </Select>
-                </div>
+              <Select
+                size="sm"
+                aria-label="Filter status keaktifan"
+                value={empPrintStatus}
+                onChange={e => setEmpPrintStatus(e.target.value)}
+              >
+                <option value="ALL">Semua status</option>
+                <option value="AKTIF">Aktif</option>
+                <option value="CUTI">Cuti</option>
+                <option value="NONAKTIF">Nonaktif</option>
+              </Select>
 
-                {/* Search Filter */}
-                <div className="flex items-center gap-1.5">
-                  <span className="text-slate-600 font-medium">Cari:</span>
-                  <input
-                    type="text"
-                    placeholder="Nama, NIP, posisi..."
-                    value={empPrintSearch}
-                    onChange={e => setEmpPrintSearch(e.target.value)}
-                    aria-label="Cari karyawan"
-                    className="px-2 min-h-[44px] sm:min-h-[30px] rounded-md border border-slate-300 bg-white text-xs text-slate-900 placeholder:text-slate-500 w-44 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
-                  />
-                  {empPrintSearch && (
-                    <button
-                      type="button"
-                      onClick={() => setEmpPrintSearch('')}
-                      className="text-slate-700 hover:text-slate-900 text-xs font-medium underline underline-offset-2 cursor-pointer"
-                    >
-                      Hapus pencarian
-                    </button>
-                  )}
-                </div>
-              </div>
-
-            <div className="rounded-xl bg-slate-100 p-3 sm:p-5 overflow-x-auto">
-              <div className="bg-white rounded-lg border border-slate-200 p-5 sm:p-8 max-w-4xl mx-auto">
-                {renderPrintableEmployeesSheet()}
-              </div>
+              <input
+                type="search"
+                placeholder="Cari nama, NIP, jabatan..."
+                value={empPrintSearch}
+                onChange={e => setEmpPrintSearch(e.target.value)}
+                aria-label="Cari karyawan"
+                className="px-2.5 min-h-[44px] sm:min-h-[30px] rounded-lg border border-slate-300 bg-white text-xs text-slate-900 placeholder:text-slate-500 w-44 sm:w-52 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+              />
             </div>
+
+            <DocSignatureToggle doc="absensi" />
+          </div>
+
+          {/* Pratinjau kertas A4 */}
+          <div className="rounded-lg bg-slate-100 p-3 sm:p-5 overflow-x-auto">
+            <div className="bg-white border border-slate-300 shadow-xs p-5 sm:p-8 max-w-[794px] mx-auto">
+              {renderPrintableEmployeesSheet(false)}
+            </div>
+          </div>
         </DialogShell>
+        </div>
+      )}
+
+      {isManualAttPrintOpen && (
+        <ManualAttendancePrintModal
+          employees={employees}
+          departmentOptions={departmentOptions}
+          currentPeriodOffset={currentManualPeriodOffset}
+          config={manualAttConfig}
+          onChangeConfig={setManualAttConfig}
+          onClose={() => setIsManualAttPrintOpen(false)}
+          onPrint={() => window.print()}
+        />
       )}
 
       {/* =========================================================================
@@ -2972,8 +3105,14 @@ export const EmployeeAttendanceModule: React.FC<{ initialTab?: EmployeeTab }> = 
           <div id="print-attendance-poster">
             <AttendancePosterSheet qrDataUrl={posterQr} />
           </div>
-        ) : isPrintEmployeesOpen || (!isPrintAttendanceOpen && activeTab === 'EMPLOYEES') ? (
-          renderPrintableEmployeesSheet()
+        ) : isPrintingManualSheet ? (
+          <ManualAttendancePrintTarget
+            employees={employees}
+            departmentOptions={departmentOptions}
+            config={manualAttConfig}
+          />
+        ) : isPrintingEmployeesSheet ? (
+          renderPrintableEmployeesSheet(true)
         ) : (
           renderPrintableAttendanceSheet()
         )}

@@ -1,7 +1,28 @@
 // Bagian kerja dan jam kerja karyawan SPPG. Jam kerja disimpan sebagai teks di kolom `shift`
 // (tanpa perubahan tabel): "HH:MM - HH:MM" untuk jam tetap, atau "Fleksibel".
 
-export const WORK_SECTIONS = ['Pengolahan', 'Persiapan', 'Pemorsian', 'Cuci Ompreng', 'Satpam', 'Staf'] as const;
+export const WORK_SECTIONS = [
+  'Pengolahan',
+  'Persiapan',
+  'Pemorsian',
+  'Cuci Ompreng',
+  'Distribusi',
+  'CS',
+  'Satpam',
+  'Staf',
+] as const;
+
+/**
+ * Memisahkan karyawan Distribusi (Driver/Kenek/Koordinator Distribusi) dan CS/Kebersihan
+ * yang sebelumnya tergabung di bagian "Staf" ke bagian masing-masing.
+ */
+export function splitLegacyStaffDepartment(department: string, position: string): string {
+  if ((department || '').trim() !== 'Staf') return department;
+  const pos = (position || '').trim();
+  if (/\b(distribusi|driver|sopir|supir|kenek|kurir)\b/i.test(pos)) return 'Distribusi';
+  if (/\b(cs|cleaning|kebersihan)\b/i.test(pos)) return 'CS';
+  return department;
+}
 
 export const FLEXIBLE_SCHEDULE = 'Fleksibel';
 

@@ -55,6 +55,7 @@ import { localDateIso, localTimestamp } from '../utils/localDate';
 import { convertQty, unitKey } from '../utils/unitConversion';
 import { placeNewItem } from '../utils/itemPlacement';
 import { EXTRA_COST_CATEGORY, EXTRA_COST_NOTE, EXTRA_COST_UNIT, extraCostToPoItem, isExtraCostPoItem } from '../utils/extraCosts';
+import { splitLegacyStaffDepartment } from '../utils/attendanceSchedule';
 
 type CloudStep = [label: string, run: () => PromiseLike<{ error: any }>];
 
@@ -2344,6 +2345,7 @@ class WarehouseDatabase {
       localStorage.setItem(EMPLOYEE_MIGRATION_FLAG, 'done');
     }
     this.employees = getStored<Employee[]>(STORAGE_KEYS.EMPLOYEES, [...REAL_EMPLOYEES]);
+    this.normalizeLegacyStaffDepartments(false);
     this.attendanceLogs = getStored<EmployeeAttendance[]>(STORAGE_KEYS.ATTENDANCE, [...REAL_ATTENDANCE_LOGS]);
     this.schoolBeneficiaries = getStored<SchoolBeneficiaryAllocation[]>(STORAGE_KEYS.BENEFICIARIES, [...DEFAULT_SCHOOL_BENEFICIARIES]);
     this.appSettings = getStored<Record<string, unknown>>(STORAGE_KEYS.APP_SETTINGS, {});
@@ -2360,6 +2362,36 @@ class WarehouseDatabase {
 
     // 4. Inisialisasi Cloud Supabase & Realtime Subscription
     this.initCloudAndRealtime();
+  }
+
+  /**
+   * Memisahkan karyawan Distribusi dan CS/Kebersihan yang sebelumnya tergabung di bagian "Staf"
+   * ke bagian "Distribusi" dan "CS" secara otomatis dan idempoten.
+   */
+  private async normalizeLegacyStaffDepartments(syncCloud: boolean): Promise<void> {
+    const changed: Employee[] = [];
+    let mutated = false;
+    const next = this.employees.map(emp => {
+      const targetDept = splitLegacyStaffDepartment(emp.department, emp.position);
+      if (targetDept !== emp.department) {
+        mutated = true;
+        const updated: Employee = { ...emp, department: targetDept };
+        changed.push(updated);
+        return updated;
+      }
+      return emp;
+    });
+    if (!mutated) return;
+    this.employees = next;
+    setStored(STORAGE_KEYS.EMPLOYEES, next);
+    if (syncCloud && isSupabaseConfigured() && !isGuestReadOnly() && changed.length > 0) {
+      const { error } = await supabase
+        .from('employees')
+        .upsert(changed.map(mapEmployeeToSupabase));
+      if (error) {
+        console.warn('Gagal menyinkronkan pemisahan bagian Distribusi & CS ke Supabase:', error.message);
+      }
+    }
   }
 
   // Tulis ke Supabase tanpa menunggu; kegagalan dilaporkan ke layar, data tetap ada di cache lokal.
@@ -2631,6 +2663,7 @@ class WarehouseDatabase {
       },
       seed,
     });
+    await this.normalizeLegacyStaffDepartments(true);
 
     // Absensi: tanpa kolom foto dan hanya 120 hari terakhir, karena dimuat ulang setiap ada yang absen
     // (realtime). Foto diambil saat dibuka (getAttendancePhoto); data lama tetap tersimpan di database.
@@ -4222,6 +4255,15 @@ class WarehouseDatabase {
   }
 
   /**
+   * Mengembalikan jumlah stok (dalam satuan dasar barang) yang sudah tercatat masuk untuk baris penerimaan ini,
+   * atau null bila baris belum pernah masuk stok (mis. terlewat karena beda satuan tidak bisa dikonversi).
+   */
+  public getReceivingLineStockQty(receivingId: string, itemId: string): number | null {
+    const trail = this.receivingLineStock(receivingId, itemId);
+    return trail ? trail.stockQty : null;
+  }
+
+  /**
    * Ubah atau buang (edit mengembalikan null) baris barang di nota yang dibuat dari dokumen penerimaan,
    * lalu hitung ulang totalnya. Nota hanya diubah di memori; pemanggil yang menyimpannya ke cloud.
    */
@@ -4266,8 +4308,9 @@ class WarehouseDatabase {
     lineId: string,
     newQty: number,
     user: User,
-    linkedExpenseId?: string
-  ): { stockDelta?: number; stockUnit?: string } {
+    linkedExpenseId?: string,
+    options?: { newUnit?: string; explicitStockQty?: number }
+  ): { stockDelta?: number; stockUnit?: string; postedInitialStock?: boolean } {
     const docIdx = this.receivings.findIndex(r => r.id === receivingId);
     if (docIdx < 0) throw new Error('Dokumen penerimaan tidak ditemukan.');
     const doc = this.receivings[docIdx];
@@ -4275,58 +4318,121 @@ class WarehouseDatabase {
     if (!line) throw new Error('Baris penerimaan tidak ditemukan.');
     if (!(newQty > 0)) throw new Error('Jumlah harus lebih dari 0. Kalau barangnya tidak jadi diterima, hapus barisnya.');
     const oldQty = Number(line.quantity) || 0;
-    if (newQty === oldQty) return {};
+    const oldUnit = line.unit;
+    const nextUnit = (options?.newUnit || line.unit).trim() || line.unit;
+    const unitChanged = nextUnit !== oldUnit;
+    const explicitStockQty =
+      options?.explicitStockQty !== undefined && Number.isFinite(options.explicitStockQty) && options.explicitStockQty > 0
+        ? Math.round(options.explicitStockQty * 1000) / 1000
+        : undefined;
 
-    // 1. Stok: selisih dikonversi lewat perbandingan stok yang dulu masuk dengan jumlah di baris,
-    // sehingga konversi satuan saat penerimaan (mis. ikat ke kg) tetap terbawa.
-    const trail = this.receivingLineStock(receivingId, line.itemId);
-    const itemIdx = this.items.findIndex(i => i.id === line.itemId);
-    let correctionTx: InventoryTransaction | undefined;
-    if (trail && itemIdx >= 0 && oldQty > 0) {
-      const item = this.items[itemIdx];
-      const delta = Math.round(((trail.stockQty / oldQty) * newQty - trail.stockQty) * 1000) / 1000;
-      const newStock = Math.round((item.currentStock + delta) * 1000) / 1000;
-      if (newStock < 0) {
-        throw new Error(
-          `Stok ${item.name} tinggal ${item.currentStock} ${item.baseUnit}, kurang dari ${-delta} ${item.baseUnit} yang akan dikurangi. ` +
-            'Sebagian sudah terpakai, jadi catat dulu koreksi stoknya di Buku Mutasi.'
-        );
+    if (newQty === oldQty && !unitChanged && explicitStockQty === undefined) return {};
+
+    // 1. Stok: cari item master (berdasarkan itemId atau nama) dan riwayat stok penerimaan ini.
+    let itemIdx = this.items.findIndex(i => i.id === line.itemId);
+    if (itemIdx < 0) {
+      const normName = (line.itemName || '').trim().toLowerCase();
+      itemIdx = this.items.findIndex(i => i.name.trim().toLowerCase() === normName);
+    }
+    const targetItem = itemIdx >= 0 ? this.items[itemIdx] : undefined;
+    const trail = this.receivingLineStock(receivingId, targetItem?.id || line.itemId);
+
+    let stockTx: InventoryTransaction | undefined;
+    let postedInitialStock = false;
+    if (targetItem) {
+      const converted = convertQty(newQty, nextUnit, targetItem.baseUnit);
+      let desiredStockQty: number | null = null;
+      if (explicitStockQty !== undefined) {
+        desiredStockQty = explicitStockQty;
+      } else if (converted !== null) {
+        desiredStockQty = converted;
+      } else if (trail && oldQty > 0) {
+        desiredStockQty = Math.round(((trail.stockQty / oldQty) * newQty) * 1000) / 1000;
       }
-      if (delta !== 0) {
-        const nowIso = new Date().toISOString();
-        this.items[itemIdx] = { ...item, currentStock: newStock, updatedAt: nowIso };
-        correctionTx = {
-          id: uniqueId('TX'),
-          timestamp: localTimestamp(),
-          itemId: item.id,
-          itemName: item.name,
-          itemType: item.itemType,
-          category: item.category,
-          location: item.location,
-          quantity: delta,
-          unit: item.baseUnit,
-          transactionType: 'ADJUSTMENT',
-          referenceDocument: receivingId,
-          userId: user.id,
-          userName: user.name,
-          userRole: user.role,
-          notes: `${RECEIVING_QTY_FIX_NOTE} ${receivingId}: ${line.itemName} ${oldQty} ${line.unit} jadi ${newQty} ${line.unit}.`,
-          balanceAfter: newStock,
-        };
-        this.transactions.unshift(correctionTx);
+
+      if (desiredStockQty !== null) {
+        const oldStockQty = trail ? trail.stockQty : 0;
+        const delta = Math.round((desiredStockQty - oldStockQty) * 1000) / 1000;
+        const newStock = Math.round((targetItem.currentStock + delta) * 1000) / 1000;
+        if (newStock < 0) {
+          throw new Error(
+            `Stok ${targetItem.name} tinggal ${targetItem.currentStock} ${targetItem.baseUnit}, kurang dari ${-delta} ${targetItem.baseUnit} yang akan dikurangi. ` +
+              'Sebagian sudah terpakai, jadi catat dulu koreksi stoknya di Buku Mutasi.'
+          );
+        }
+        if (delta !== 0) {
+          const nowIso = new Date().toISOString();
+          this.items[itemIdx] = { ...targetItem, currentStock: newStock, updatedAt: nowIso };
+          const convDetail =
+            unitKey(nextUnit) !== unitKey(targetItem.baseUnit)
+              ? ` (${newQty} ${nextUnit} = ${desiredStockQty} ${targetItem.baseUnit})`
+              : '';
+          if (!trail) {
+            // Sebelumnya belum masuk stok karena beda satuan: catat sebagai penerimaan stok sekarang.
+            postedInitialStock = true;
+            stockTx = {
+              id: uniqueId('TX'),
+              timestamp: doc.date ? `${doc.date.slice(0, 10)} ${doc.arrivalTime || '08:00'}` : localTimestamp(),
+              itemId: targetItem.id,
+              itemName: targetItem.name,
+              itemType: targetItem.itemType,
+              category: targetItem.category,
+              location: targetItem.location,
+              quantity: delta,
+              unit: targetItem.baseUnit,
+              transactionType: 'RECEIVING',
+              referenceDocument: receivingId,
+              userId: user.id,
+              userName: user.name,
+              userRole: user.role,
+              notes: `Penerimaan ${receivingId} (${doc.supplierName}) setelah penyesuaian satuan${convDetail}.`,
+              balanceAfter: newStock,
+            };
+          } else {
+            stockTx = {
+              id: uniqueId('TX'),
+              timestamp: localTimestamp(),
+              itemId: targetItem.id,
+              itemName: targetItem.name,
+              itemType: targetItem.itemType,
+              category: targetItem.category,
+              location: targetItem.location,
+              quantity: delta,
+              unit: targetItem.baseUnit,
+              transactionType: 'ADJUSTMENT',
+              referenceDocument: receivingId,
+              userId: user.id,
+              userName: user.name,
+              userRole: user.role,
+              notes: `${RECEIVING_QTY_FIX_NOTE} ${receivingId}: ${line.itemName} ${oldQty} ${oldUnit} jadi ${newQty} ${nextUnit}${convDetail}.`,
+              balanceAfter: newStock,
+            };
+          }
+          this.transactions.unshift(stockTx);
+        }
       }
     }
 
     // 2. Baris penerimaan
-    const updatedLine = { ...line, quantity: newQty };
+    const updatedLine: ReceivingLine = {
+      ...line,
+      itemId: targetItem?.id || line.itemId,
+      quantity: newQty,
+      unit: nextUnit,
+    };
     this.receivings[docIdx] = { ...doc, lines: doc.lines.map(l => (l.id === lineId ? updatedLine : l)) };
 
-    // 3. Belanja tertaut: harga satuan tetap, total mengikuti jumlah baru
+    // 3. Belanja tertaut: harga satuan tetap, total dan satuan mengikuti perubahan baru
     const expIdx = linkedExpenseId ? this.nonFoodExpenses.findIndex(e => e.id === linkedExpenseId) : -1;
     let updatedExpense: NonFoodExpense | undefined;
     if (expIdx >= 0) {
       const exp = this.nonFoodExpenses[expIdx];
-      updatedExpense = { ...exp, quantity: newQty, totalCost: Math.round(newQty * (exp.unitPrice || 0)) };
+      updatedExpense = {
+        ...exp,
+        quantity: newQty,
+        unit: nextUnit,
+        totalCost: Math.round(newQty * (exp.unitPrice || 0)),
+      };
       this.nonFoodExpenses[expIdx] = updatedExpense;
     }
 
@@ -4334,18 +4440,19 @@ class WarehouseDatabase {
     const updatedPo = this.editReceivingNotaItem(receivingId, line, it => ({
       ...it,
       quantity: newQty,
+      unit: nextUnit,
       subtotal: Math.round(newQty * (Number(it.unitPrice) || 0)),
     }));
 
-    if (correctionTx) {
+    if (stockTx && itemIdx >= 0) {
       const item = this.items[itemIdx];
-      const tx = correctionTx;
-      this.pushCloud('koreksi stok jumlah penerimaan', () => supabase.from('inventory_transactions').insert(mapTxToSupabase(tx)));
+      const tx = stockTx;
+      this.pushCloud('koreksi stok penerimaan', () => supabase.from('inventory_transactions').insert(mapTxToSupabase(tx)));
       this.pushCloud(`stok ${item.name}`, () =>
         supabase.from('item_master').update({ current_stock: item.currentStock, updated_at: item.updatedAt }).eq('id', item.id)
       );
     }
-    this.pushCloud('jumlah baris penerimaan', () => supabase.from('receiving_lines').upsert(mapLineToSupabase(updatedLine, receivingId)));
+    this.pushCloud('baris penerimaan', () => supabase.from('receiving_lines').upsert(mapLineToSupabase(updatedLine, receivingId)));
     if (updatedExpense) {
       const exp = updatedExpense;
       this.pushCloud(`belanja "${exp.itemName}"`, () => supabase.from('non_food_expenses').upsert(mapExpenseToSupabase(exp)));
@@ -4361,12 +4468,12 @@ class WarehouseDatabase {
       'RECEIVING_LINE_QTY_UPDATED',
       'RECEIVING',
       receivingId,
-      `Mengubah jumlah ${line.itemName} di ${receivingId} dari ${oldQty} jadi ${newQty} ${line.unit}` +
-        (correctionTx ? `; stok ${correctionTx.quantity > 0 ? '+' : ''}${correctionTx.quantity} ${correctionTx.unit}` : '; stok tidak berubah') +
+      `Mengubah penerimaan ${line.itemName} di ${receivingId} dari ${oldQty} ${oldUnit} jadi ${newQty} ${nextUnit}` +
+        (stockTx ? `; stok ${stockTx.quantity > 0 ? '+' : ''}${stockTx.quantity} ${stockTx.unit}` : '; stok tidak berubah') +
         (updatedExpense ? `; belanja jadi Rp ${(updatedExpense.totalCost || 0).toLocaleString('id-ID')}` : '') +
         (updatedPo ? `; nota ${updatedPo.poNumber} ikut diperbarui.` : '.')
     );
-    return correctionTx ? { stockDelta: correctionTx.quantity, stockUnit: correctionTx.unit } : {};
+    return stockTx ? { stockDelta: stockTx.quantity, stockUnit: stockTx.unit, postedInitialStock } : {};
   }
 
   /**
@@ -4561,7 +4668,7 @@ class WarehouseDatabase {
    */
   public updateNonFoodExpenseRecord(
     expenseId: string,
-    patch: { date?: string; quantity?: number },
+    patch: { date?: string; quantity?: number; unit?: string },
     user: User
   ): NonFoodExpense {
     const expIdx = this.nonFoodExpenses.findIndex(e => e.id === expenseId);
@@ -4579,6 +4686,8 @@ class WarehouseDatabase {
       throw new Error('Jumlah harus lebih dari 0.');
     }
 
+    const nextUnit = patch.unit !== undefined && patch.unit.trim() ? patch.unit.trim() : exp.unit;
+
     const nextTotal =
       patch.quantity !== undefined && (exp.unitPrice || 0) > 0
         ? Math.round(patch.quantity * (exp.unitPrice || 0))
@@ -4588,6 +4697,7 @@ class WarehouseDatabase {
       ...exp,
       date: nextDate,
       quantity: nextQty,
+      unit: nextUnit,
       totalCost: nextTotal,
     };
     this.nonFoodExpenses[expIdx] = updated;
@@ -4599,12 +4709,20 @@ class WarehouseDatabase {
       const po = this.purchaseOrders[poIdx];
       const norm = (s: string) => s.trim().toLowerCase();
       let items = po.items;
-      if (patch.quantity !== undefined) {
+      if (patch.quantity !== undefined || patch.unit !== undefined) {
         const itemPos = po.items.findIndex(it => norm(it.name) === norm(exp.itemName));
         if (itemPos >= 0) {
           items = po.items.map((it, i) =>
             i === itemPos
-              ? { ...it, quantity: patch.quantity!, subtotal: Math.round(patch.quantity! * (Number(it.unitPrice) || 0)) }
+              ? {
+                  ...it,
+                  quantity: patch.quantity !== undefined ? patch.quantity : it.quantity,
+                  unit: nextUnit || it.unit,
+                  subtotal:
+                    patch.quantity !== undefined
+                      ? Math.round(patch.quantity * (Number(it.unitPrice) || 0))
+                      : it.subtotal,
+                }
               : it
           );
         }
@@ -6646,6 +6764,7 @@ const READ_ONLY_DB_METHODS = new Set<string>([
   'getReceivings',
   'getReceivingDocs',
   'getReceivingById',
+  'getReceivingLineStockQty',
   'getTransactions',
   'fetchItemTransactionsFromCloud',
   'getOpnames',
