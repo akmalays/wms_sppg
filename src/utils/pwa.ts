@@ -23,8 +23,22 @@ export const enablePwa = () => {
   });
 
   navigator.serviceWorker
-    .register('/sw.js')
+    .register('/sw.js', { updateViaCache: 'none' })
     .then(registration => {
+      // Aktifkan segera bila ada worker versi baru yang masih menunggu (dari build lama).
+      if (registration.waiting) {
+        registration.waiting.postMessage({ type: 'SKIP_WAITING' });
+      }
+      registration.addEventListener('updatefound', () => {
+        const nextWorker = registration.installing;
+        if (!nextWorker) return;
+        nextWorker.addEventListener('statechange', () => {
+          if (nextWorker.state === 'installed' && navigator.serviceWorker.controller) {
+            nextWorker.postMessage({ type: 'SKIP_WAITING' });
+          }
+        });
+      });
+
       // Aplikasi terpasang jarang dimuat ulang penuh, jadi versi baru dicek setiap kali aplikasi dibuka kembali
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible') registration.update().catch(() => undefined);

@@ -1,7 +1,27 @@
 {
+  "headers": [
+    {
+      "source": "/(index.html|sw.js)?",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-cache, no-store, must-revalidate"
+        }
+      ]
+    },
+    {
+      "source": "/assets/(.*)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=31536000, immutable"
+        }
+      ]
+    }
+  ],
   "rewrites": [
     {
-      "source": "/(.*)",
+      "source": "/((?!assets/|sw\\.js|workbox-|manifest\\.webmanifest|favicon|apple-touch-icon|logo\\.png|.*\\.(?:js|mjs|css|png|jpe?g|webp|svg|ico|wasm|json|map|txt|xml)$).*)",
       "destination": "/index.html"
     }
   ]
