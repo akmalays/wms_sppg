@@ -326,7 +326,7 @@ export const Navbar: React.FC<NavbarProps> = ({ activeTab, onSelectTab, onViewLa
                       <span className="min-w-0">
                         <span className="block text-xs font-medium text-slate-800">Tombol Tamu di Login</span>
                         <span className="block text-[11px] text-slate-500">
-                          {guestLoginEnabled ? 'Aktif (masuk demo tanpa login)' : 'Nonaktif (disembunyikan)'}
+                          {guestLoginEnabled ? 'Aktif (masuk demo tanpa login)' : 'Nonaktif (tamu otomatis keluar)'}
                         </span>
                       </span>
                       <span

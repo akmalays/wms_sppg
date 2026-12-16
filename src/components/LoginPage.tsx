@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { APP_SETTINGS_CHANGED_EVENT, warehouseDb } from '../db/storage';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
-import { GUEST_LOGIN_SETTING_KEY } from '../utils/guestMode';
+import { GUEST_LOGIN_SETTING_KEY, GUEST_REVOKED_NOTICE_KEY } from '../utils/guestMode';
 import logoSppgImg from '../assets/logo sppg.png';
 import { Eye, EyeOff, ArrowLeft, AlertCircle } from 'lucide-react';
 
@@ -23,6 +23,15 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigateToLanding }) => 
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [guestRevokedNotice] = useState<string | null>(() => {
+    try {
+      const msg = sessionStorage.getItem(GUEST_REVOKED_NOTICE_KEY);
+      if (msg) sessionStorage.removeItem(GUEST_REVOKED_NOTICE_KEY);
+      return msg;
+    } catch {
+      return null;
+    }
+  });
   const [guestLoginEnabled, setGuestLoginEnabled] = useState<boolean | null>(() => {
     const cached = warehouseDb.getAppSetting<boolean | null>(GUEST_LOGIN_SETTING_KEY, null);
     if (typeof cached === 'boolean') return cached;
@@ -101,6 +110,15 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigateToLanding }) => 
 
           <h1 className="text-2xl font-bold font-serif-display tracking-tight">Masuk petugas</h1>
           <p className="mt-1 text-sm text-[#5d6b62]">Pakai akun yang dibuatkan Kepala SPPG.</p>
+
+          {guestRevokedNotice && (
+            <p
+              role="status"
+              className="mt-4 px-3 py-2.5 rounded-lg bg-[#f3ede0] border border-[#d6cfbf] text-xs text-[#2a3830] leading-relaxed"
+            >
+              {guestRevokedNotice}
+            </p>
+          )}
 
           <form onSubmit={handleSubmit} noValidate className="mt-6 space-y-4">
             <div>

@@ -1,9 +1,11 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { User, UserRole } from '../types/warehouse';
-import { INITIAL_USERS, warehouseDb } from '../db/storage';
+import { APP_SETTINGS_CHANGED_EVENT, INITIAL_USERS, warehouseDb } from '../db/storage';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import {
+  GUEST_LOGIN_SETTING_KEY,
   GUEST_READ_ONLY_MESSAGE,
+  GUEST_REVOKED_NOTICE_KEY,
   GUEST_USER,
   GUEST_USER_ID,
   setGuestReadOnly,
@@ -136,6 +138,83 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setGuestReadOnly(isGuest);
   }, [isGuest]);
 
+  // Bila Superadmin menonaktifkan mode tamu, sesi tamu yang sedang aktif otomatis logout
+  // baik secara realtime (Supabase/tab lain), saat kembali ke tab, maupun saat halaman di-refresh.
+  useEffect(() => {
+    if (!isGuest) return;
+    let cancelled = false;
+
+    const revokeGuestSession = () => {
+      if (cancelled) return;
+      try {
+        sessionStorage.setItem(
+          GUEST_REVOKED_NOTICE_KEY,
+          'Akses mode tamu dinonaktifkan oleh Superadmin. Silakan masuk dengan akun petugas.'
+        );
+      } catch {
+        // abaikan bila sessionStorage tidak tersedia
+      }
+      setGuestReadOnly(false);
+      setIsAuthenticated(false);
+      localStorage.removeItem('sppg_is_authenticated');
+      localStorage.removeItem('sppg_active_user_role');
+      localStorage.removeItem('sppg_active_user_id');
+      localStorage.removeItem('sppg_active_user_name');
+      if (isSupabaseConfigured()) {
+        void supabase.auth.signOut().catch(() => {});
+      }
+    };
+
+    const checkLocalSetting = () => {
+      const val = warehouseDb.getAppSetting<boolean | null>(GUEST_LOGIN_SETTING_KEY, null);
+      if (val === false) revokeGuestSession();
+    };
+
+    const checkCloudSetting = () => {
+      if (!isSupabaseConfigured()) return;
+      supabase
+        .from('app_settings')
+        .select('value')
+        .eq('key', GUEST_LOGIN_SETTING_KEY)
+        .maybeSingle()
+        .then(({ data, error }) => {
+          if (!cancelled && !error && data && data.value === false) {
+            revokeGuestSession();
+          }
+        });
+    };
+
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key !== 'sppg_app_settings_v1' || !e.newValue) return;
+      try {
+        const parsed = JSON.parse(e.newValue) as Record<string, unknown>;
+        if (parsed[GUEST_LOGIN_SETTING_KEY] === false) revokeGuestSession();
+      } catch {
+        // abaikan
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        checkLocalSetting();
+        checkCloudSetting();
+      }
+    };
+
+    checkLocalSetting();
+    checkCloudSetting();
+    window.addEventListener(APP_SETTINGS_CHANGED_EVENT, checkLocalSetting);
+    window.addEventListener('storage', handleStorage);
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener(APP_SETTINGS_CHANGED_EVENT, checkLocalSetting);
+      window.removeEventListener('storage', handleStorage);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [isGuest]);
+
   const login = async (email: string, password?: string): Promise<{ success: boolean; error?: string }> => {
     const cleanEmail = email.trim().toLowerCase();
 
@@ -220,6 +299,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const loginAsGuest = () => {
+    const enabled = warehouseDb.getAppSetting<boolean>(GUEST_LOGIN_SETTING_KEY, true);
+    if (!enabled) return;
+    try {
+      sessionStorage.removeItem(GUEST_REVOKED_NOTICE_KEY);
+    } catch {
+      // abaikan
+    }
     setGuestReadOnly(true);
     setCurrentUser(GUEST_USER);
     setIsAuthenticated(true);

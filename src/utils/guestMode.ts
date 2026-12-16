@@ -5,6 +5,9 @@ export const GUEST_USER_ID = 'USR-GUEST';
 /** Kunci app_settings untuk menampilkan/menyembunyikan CTA "Masuk sebagai Tamu" di halaman login. */
 export const GUEST_LOGIN_SETTING_KEY = 'guest_login_enabled';
 
+/** Kunci sessionStorage pesan singkat di halaman login bila sesi tamu dihentikan oleh Superadmin. */
+export const GUEST_REVOKED_NOTICE_KEY = 'sppg_guest_revoked_notice';
+
 export const GUEST_USER: User = {
   id: GUEST_USER_ID,
   name: 'Tamu (Demo)',
