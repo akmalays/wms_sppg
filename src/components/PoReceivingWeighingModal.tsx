@@ -18,6 +18,8 @@ import { isPendingSupplierPo } from '../utils/poSupplier';
 import { handleGridKeyDown } from '../utils/gridNav';
 import { ExtraCost, filledExtraCosts, sumExtraCosts, unpricedExtraCosts } from '../utils/extraCosts';
 import { ExtraCostsEditor } from './common/ExtraCostsEditor';
+import { ReceivingPhotoUploader } from './common/ReceivingPhotoUploader';
+import { deleteDocumentationPhoto } from '../utils/imageCompressor';
 
 interface PoReceivingWeighingModalProps {
   isOpen: boolean;
@@ -73,6 +75,7 @@ interface PoFormSnapshot {
   supplierByPoiId: Record<string, string>;
   packByPoiId: Record<string, { price: string; size: string }>;
   extraCosts: ExtraCost[];
+  documentationPhotos: string[];
   autoUpdateStock: boolean;
   autoRecordExpense: boolean;
   items: WeighedPoItemInput[];
@@ -109,6 +112,7 @@ const buildFreshFormState = (po: PurchaseOrderNota): PoFormSnapshot => {
     supplierByPoiId: isPendingSupplierPo(po) ? {} : Object.fromEntries((po.items || []).map(it => [it.id, po.supplierName])),
     packByPoiId: {},
     extraCosts: [],
+    documentationPhotos: [],
     autoUpdateStock: true,
     // A nota made from existing expense rows already has its spending recorded
     autoRecordExpense: !(po.relatedExpenseIds && po.relatedExpenseIds.length > 0),
@@ -184,6 +188,7 @@ const restoreDraftFormState = (po: PurchaseOrderNota, draft: PoReceivingDraft): 
     supplierByPoiId,
     packByPoiId,
     extraCosts: Array.isArray(draft.extraCosts) ? draft.extraCosts : [],
+    documentationPhotos: Array.isArray(draft.documentationPhotos) ? draft.documentationPhotos : [],
     autoUpdateStock: typeof draft.autoUpdateStock === 'boolean' ? draft.autoUpdateStock : true,
     autoRecordExpense:
       po.relatedExpenseIds && po.relatedExpenseIds.length > 0
@@ -228,6 +233,9 @@ export const PoReceivingWeighingModal: React.FC<PoReceivingWeighingModalProps> =
   const [packByPoiId, setPackByPoiId] = useState<Record<string, { price: string; size: string }>>({});
   // Biaya tambahan supplier (selep, kresek) yang ikut ditagih di nota
   const [extraCosts, setExtraCosts] = useState<ExtraCost[]>([]);
+  // Foto nota / kedatangan barang (disimpan di draft bila ditutup, dan ikut masuk dokumen penerimaan)
+  const [documentationPhotos, setDocumentationPhotos] = useState<string[]>([]);
+  const [isPhotoBusy, setIsPhotoBusy] = useState(false);
   // Metadata draft penerimaan yang tersimpan untuk PO ini (null bila belum ada draft)
   const [draftMeta, setDraftMeta] = useState<{ savedAt: string; savedBy?: string } | null>(null);
   const [isDirty, setIsDirty] = useState(false);
@@ -253,6 +261,7 @@ export const PoReceivingWeighingModal: React.FC<PoReceivingWeighingModalProps> =
     setSupplierByPoiId(snap.supplierByPoiId);
     setPackByPoiId(snap.packByPoiId);
     setExtraCosts(snap.extraCosts);
+    setDocumentationPhotos(snap.documentationPhotos);
     setAutoUpdateStock(snap.autoUpdateStock);
     setAutoRecordExpense(snap.autoRecordExpense);
     setItems(snap.items);
@@ -273,7 +282,12 @@ export const PoReceivingWeighingModal: React.FC<PoReceivingWeighingModalProps> =
         applyFormSnapshot(restoreDraftFormState(po, savedDraft));
         setDraftMeta({ savedAt: savedDraft.savedAt, savedBy: savedDraft.savedBy });
       } else {
-        applyFormSnapshot(buildFreshFormState(po));
+        const fresh = buildFreshFormState(po);
+        if (po.status === 'SELESAI' && po.relatedReceivingId) {
+          const existingDoc = warehouseDb.getReceivingById(po.relatedReceivingId);
+          fresh.documentationPhotos = existingDoc?.documentationPhotos ? [...existingDoc.documentationPhotos] : [];
+        }
+        applyFormSnapshot(fresh);
         setDraftMeta(null);
       }
     }
@@ -330,6 +344,7 @@ export const PoReceivingWeighingModal: React.FC<PoReceivingWeighingModalProps> =
       supplierByPoiId,
       packByPoiId,
       extraCosts,
+      documentationPhotos,
       autoUpdateStock,
       autoRecordExpense,
       items,
@@ -343,6 +358,7 @@ export const PoReceivingWeighingModal: React.FC<PoReceivingWeighingModalProps> =
       supplierByPoiId,
       packByPoiId,
       extraCosts,
+      documentationPhotos,
       autoUpdateStock,
       autoRecordExpense,
       items,
@@ -353,6 +369,7 @@ export const PoReceivingWeighingModal: React.FC<PoReceivingWeighingModalProps> =
     if (!po) return false;
     if (deliveryNoteNo.trim() || courierName.trim() || generalNotes.trim()) return true;
     if (headerTouched) return true;
+    if (documentationPhotos.length > 0) return true;
     if (items.some(isExtraItem)) return true;
     if (items.some(it => it.actualQty > 0 || (it.conditionNote || '').trim() !== '')) return true;
     const origPriceById = new Map((po.items || []).map(it => [it.id, Number(it.unitPrice) || 0]));
@@ -362,7 +379,7 @@ export const PoReceivingWeighingModal: React.FC<PoReceivingWeighingModalProps> =
     if (Object.values(packByPoiId).some(p => p && (p.price.trim() !== '' || p.size.trim() !== ''))) return true;
     if (extraCosts.some(c => c.label.trim() !== '' || c.amount > 0)) return true;
     return false;
-  }, [po, deliveryNoteNo, courierName, generalNotes, headerTouched, items, plannedSupplier, supplierByPoiId, packByPoiId, extraCosts]);
+  }, [po, deliveryNoteNo, courierName, generalNotes, headerTouched, documentationPhotos.length, items, plannedSupplier, supplierByPoiId, packByPoiId, extraCosts]);
 
   const draftPayloadRef = useRef(draftPayload);
   draftPayloadRef.current = draftPayload;
@@ -429,20 +446,24 @@ export const PoReceivingWeighingModal: React.FC<PoReceivingWeighingModalProps> =
   };
 
   const handleDiscardDraft = async () => {
-    if (isSubmitting) return;
+    if (isSubmitting || isPhotoBusy) return;
     const ok = await askConfirm({
       title: 'Hapus draft penerimaan?',
-      message: `Hasil timbang, harga, dan catatan sementara untuk ${po.poNumber} akan dikosongkan kembali.`,
+      message: `Hasil timbang, harga, foto sementara, dan catatan untuk ${po.poNumber} akan dikosongkan kembali.`,
       confirmText: 'Hapus draft',
       variant: 'warning',
     });
     if (!ok) return;
+    const photosToClean = [...documentationPhotos];
     warehouseDb.deletePoReceivingDraft(po.id, currentUser);
     applyFormSnapshot(buildFreshFormState(po));
     setDraftMeta(null);
     isDirtyRef.current = false;
     setIsDirty(false);
     setHeaderTouched(false);
+    photosToClean.forEach(url => {
+      void deleteDocumentationPhoto(url);
+    });
     toast.info(`Draft penerimaan ${po.poNumber} dihapus.`, 'Draft Dihapus');
   };
 
@@ -710,6 +731,7 @@ export const PoReceivingWeighingModal: React.FC<PoReceivingWeighingModalProps> =
               ...costs.filter(c => costKey(c) === target.supplierName.trim().toLowerCase()),
               ...(targetIdx === 0 ? unmatchedCosts : []),
             ],
+            documentationPhotos: documentationPhotos.length > 0 ? documentationPhotos : undefined,
           } satisfies ReceivePoMetadata,
           currentUser
         );
@@ -804,8 +826,8 @@ export const PoReceivingWeighingModal: React.FC<PoReceivingWeighingModalProps> =
               Tutup
             </button>
           )}
-          <button type="submit" disabled={isSubmitting || isAlreadyReceived} className={BTN_PRIMARY}>
-            {isSubmitting ? 'Menyimpan…' : 'Simpan penerimaan'}
+          <button type="submit" disabled={isSubmitting || isAlreadyReceived || isPhotoBusy} className={BTN_PRIMARY}>
+            {isSubmitting ? 'Menyimpan…' : isPhotoBusy ? 'Mengunggah foto…' : 'Simpan penerimaan'}
           </button>
         </>
       }
@@ -1215,6 +1237,20 @@ export const PoReceivingWeighingModal: React.FC<PoReceivingWeighingModalProps> =
             }}
             supplierOptions={costSupplierOptions}
             defaultSupplier={costSupplierOptions.length === 1 ? costSupplierOptions[0] : undefined}
+          />
+
+          {/* Foto nota & penerimaan (sama seperti di Modal Detail, tersimpan di draft & masuk ke dokumen penerimaan) */}
+          <ReceivingPhotoUploader
+            photos={documentationPhotos}
+            onChange={next => {
+              markDirty(true);
+              setDocumentationPhotos(next);
+            }}
+            canEdit={!isAlreadyReceived && !isSubmitting}
+            stampContext={`SPPG MLG Tumpang Jeru · ${po.poNumber}${plannedSupplier ? ` · ${plannedSupplier}` : ''}`}
+            cameraTitle={`Ambil foto · ${po.poNumber}`}
+            emptyText="Belum ada foto. Ambil foto nota supplier atau kondisi barang datang langsung dari sini agar tersimpan otomatis di dokumen penerimaan."
+            onBusyChange={setIsPhotoBusy}
           />
 
           {/* Setelah disimpan */}

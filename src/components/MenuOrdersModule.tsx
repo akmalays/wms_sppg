@@ -4449,8 +4449,11 @@ export const MenuOrdersModule: React.FC<MenuOrdersModuleProps> = ({onNavigate, o
                         </div>
 
                         <div className="space-y-2">
-                          <div className="flex items-center justify-between">
-                            <label className={FIELD_LABEL}>Bahan yang Dipesan</label>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <label className={FIELD_LABEL}>Bahan yang Dipesan</label>
+                              <p className="text-[11px] text-slate-600">Pindah sel dengan panah atau Enter.</p>
+                            </div>
                             <button
                               type="button"
                               onClick={handleAddNewPoRow}
@@ -4472,12 +4475,13 @@ export const MenuOrdersModule: React.FC<MenuOrdersModuleProps> = ({onNavigate, o
                                   <th className="py-2 px-3 w-10"><span className="sr-only">Hapus</span></th>
                                 </tr>
                               </thead>
-                              <tbody className="divide-y divide-slate-100">
+                              {/* Navigasi seperti spreadsheet: panah dan Enter pindah sel (lihat utils/gridNav) */}
+                              <tbody className="divide-y divide-slate-100" onKeyDownCapture={handleGridKeyDown}>
                                 {newPoRows.map((r, rIdx) => {
                                   const masterItem = findMasterItem(r.itemName);
                                   const masterUnit = masterItem?.baseUnit;
                                   return (
-                                    <tr key={r.id} className="align-top">
+                                    <tr key={r.id} data-grid-rowel className="align-top">
                                       <td className="py-2 px-3">
                                         <SearchPicker
                                           value={r.itemName}
@@ -4486,6 +4490,7 @@ export const MenuOrdersModule: React.FC<MenuOrdersModuleProps> = ({onNavigate, o
                                           searchPlaceholder="Cari master bahan..."
                                           ariaLabel={`Nama bahan baris ${rIdx + 1}`}
                                           noun="bahan"
+                                          gridCol={0}
                                           onSelect={(opt, typed) => {
                                             const val = opt ? opt.value : typed;
                                             const m = findMasterItem(val);
@@ -4509,6 +4514,7 @@ export const MenuOrdersModule: React.FC<MenuOrdersModuleProps> = ({onNavigate, o
                                           size="sm"
                                           className="w-full"
                                           aria-label="Kategori bahan"
+                                          data-grid-col={1}
                                           value={r.category}
                                           onChange={(e) => handleUpdateNewPoRow(r.id, { category: e.target.value })}>
                                           <option value="Protein">Protein</option>
@@ -4524,6 +4530,8 @@ export const MenuOrdersModule: React.FC<MenuOrdersModuleProps> = ({onNavigate, o
                                           type="text"
                                           inputMode="decimal"
                                           placeholder="0"
+                                          data-grid-col={2}
+                                          aria-label={`Jumlah baris ${rIdx + 1}`}
                                           value={r.qtyOrder}
                                           onChange={(e) => handleUpdateNewPoRow(r.id, { qtyOrder: e.target.value })}
                                           onBlur={() => {
@@ -4537,6 +4545,8 @@ export const MenuOrdersModule: React.FC<MenuOrdersModuleProps> = ({onNavigate, o
                                         <input
                                           type="text"
                                           list="menu-po-unit-options"
+                                          data-grid-col={3}
+                                          aria-label={`Satuan baris ${rIdx + 1}`}
                                           value={r.unit}
                                           onChange={(e) => handleUpdateNewPoRow(r.id, { unit: e.target.value })}
                                           className={TABLE_INPUT}
@@ -4547,6 +4557,8 @@ export const MenuOrdersModule: React.FC<MenuOrdersModuleProps> = ({onNavigate, o
                                           type="text"
                                           inputMode="numeric"
                                           placeholder="0"
+                                          data-grid-col={4}
+                                          aria-label={`Estimasi harga baris ${rIdx + 1}`}
                                           value={r.price}
                                           onChange={(e) => handleUpdateNewPoRow(r.id, { price: e.target.value })}
                                           className={`${TABLE_INPUT} text-right tabular-nums`}

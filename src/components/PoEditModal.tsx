@@ -7,6 +7,7 @@ import { warehouseDb } from '../db/storage';
 import { DialogShell, FIELD_INPUT, FIELD_LABEL, TABLE_INPUT, BTN_PRIMARY, BTN_SECONDARY, BTN_GHOST } from './common/FormDialog';
 import { isPendingSupplierPo, PENDING_SUPPLIER_NAME } from '../utils/poSupplier';
 import { normalizeQtyForUnit } from '../utils/unitConversion';
+import { handleGridKeyDown } from '../utils/gridNav';
 
 // Revisi PO sebelum barang datang: jumlah, satuan, harga, bahan, dan supplier per bahan.
 // Nomor PO tetap; bahan yang pindah supplier dipindah ke PO supplier itu (atau PO baru) oleh revisePurchaseOrder.
@@ -55,6 +56,7 @@ export const PoEditModal: React.FC<PoEditModalProps> = ({ po, onClose, onSaved }
   const [reason, setReason] = useState('');
   const [error, setError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [focusRowId, setFocusRowId] = useState<string | null>(null);
 
   const supplierOptions = useMemo(() => warehouseDb.getSuppliers().filter(s => s.isActive !== false).map(s => s.name), []);
   const masterItems = useMemo(() => warehouseDb.getItems().filter(i => i.isActive), []);
@@ -70,8 +72,11 @@ export const PoEditModal: React.FC<PoEditModalProps> = ({ po, onClose, onSaved }
     updateRow(id, master ? { name, itemId: master.id, category: master.category, unit: master.baseUnit || 'Kg' } : { name, itemId: undefined });
   };
 
-  const handleAddRow = () =>
-    setRows(prev => [...prev, { id: `POI-REV-${Date.now()}`, name: '', supplier: plannedSupplier, qty: '', unit: 'Kg', price: '' }]);
+  const handleAddRow = () => {
+    const id = `POI-REV-${Date.now()}`;
+    setFocusRowId(id);
+    setRows(prev => [...prev, { id, name: '', supplier: plannedSupplier, qty: '', unit: 'Kg', price: '' }]);
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -188,7 +193,7 @@ export const PoEditModal: React.FC<PoEditModalProps> = ({ po, onClose, onSaved }
           </div>
           <p className="text-[11px] text-slate-600">
             Isi di atas untuk memindah seluruh PO, atau ganti supplier per bahan di tabel; bahan itu dipindah ke PO supplier tersebut.
-            Kosongkan supplier untuk “{PENDING_SUPPLIER_NAME}”.
+            Kosongkan supplier untuk “{PENDING_SUPPLIER_NAME}”. Pindah sel dengan panah atau Enter.
           </p>
 
           <div className="border border-slate-200 rounded-xl overflow-x-auto">
@@ -206,21 +211,27 @@ export const PoEditModal: React.FC<PoEditModalProps> = ({ po, onClose, onSaved }
                   </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              {/* Navigasi seperti spreadsheet: panah dan Enter pindah sel (lihat utils/gridNav) */}
+              <tbody className="divide-y divide-slate-100" onKeyDownCapture={handleGridKeyDown}>
                 {rows.map(r => {
                   const original = originalById.get(r.id);
                   const label = r.name.trim() || 'bahan baru';
                   const qtyChanged = !!original && (parseNum(r.qty) !== original.quantity || norm(r.unit) !== norm(original.unit));
                   const supplierChanged = norm(r.supplier || PENDING_SUPPLIER_NAME) !== norm(po.supplierName);
                   return (
-                    <tr key={r.id} className={`align-top ${original ? '' : 'bg-sky-50/40'}`}>
+                    <tr key={r.id} data-grid-rowel className={`align-top ${original ? '' : 'bg-sky-50/40'}`}>
                       <td className="py-2 px-3">
                         <input
                           type="text"
                           list="po-edit-item-options"
+                          autoFocus={r.id === focusRowId}
                           value={r.name}
-                          onChange={e => handleNameChange(r.id, e.target.value)}
+                          onChange={e => {
+                            if (r.id === focusRowId) setFocusRowId(null);
+                            handleNameChange(r.id, e.target.value);
+                          }}
                           placeholder="Nama bahan"
+                          data-grid-col={0}
                           aria-label="Nama bahan"
                           aria-invalid={!r.name.trim() || undefined}
                           className={TABLE_INPUT}
@@ -234,6 +245,7 @@ export const PoEditModal: React.FC<PoEditModalProps> = ({ po, onClose, onSaved }
                           value={r.supplier}
                           onChange={e => updateRow(r.id, { supplier: e.target.value })}
                           placeholder={PENDING_SUPPLIER_NAME}
+                          data-grid-col={1}
                           aria-label={`Supplier ${label}`}
                           className={TABLE_INPUT}
                         />
@@ -245,6 +257,7 @@ export const PoEditModal: React.FC<PoEditModalProps> = ({ po, onClose, onSaved }
                           inputMode="decimal"
                           value={r.qty}
                           onChange={e => updateRow(r.id, { qty: e.target.value })}
+                          data-grid-col={2}
                           aria-label={`Jumlah ${label}`}
                           aria-invalid={parseNum(r.qty) <= 0 || undefined}
                           className={`${TABLE_INPUT} text-right tabular-nums`}
@@ -261,6 +274,7 @@ export const PoEditModal: React.FC<PoEditModalProps> = ({ po, onClose, onSaved }
                           list="po-edit-unit-options"
                           value={r.unit}
                           onChange={e => updateRow(r.id, { unit: e.target.value })}
+                          data-grid-col={3}
                           aria-label={`Satuan ${label}`}
                           aria-invalid={!r.unit.trim() || undefined}
                           className={TABLE_INPUT}
@@ -273,6 +287,7 @@ export const PoEditModal: React.FC<PoEditModalProps> = ({ po, onClose, onSaved }
                           value={r.price}
                           onChange={e => updateRow(r.id, { price: e.target.value })}
                           placeholder="0"
+                          data-grid-col={4}
                           aria-label={`Harga satuan ${label}`}
                           className={`${TABLE_INPUT} text-right tabular-nums`}
                         />

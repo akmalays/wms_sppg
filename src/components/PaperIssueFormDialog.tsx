@@ -5,6 +5,7 @@ import { useConfirm } from '../context/ConfirmContext';
 import { warehouseDb } from '../db/storage';
 import { ItemMaster } from '../types/warehouse';
 import { localDateIso } from '../utils/localDate';
+import { handleGridKeyDown } from '../utils/gridNav';
 import { SearchPicker, PickerOption } from './common/SearchPicker';
 import { DialogShell, FIELD_INPUT, FIELD_LABEL, TABLE_INPUT, BTN_PRIMARY, BTN_SECONDARY, BTN_GHOST, FOCUS_RING } from './common/FormDialog';
 
@@ -91,15 +92,23 @@ export const PaperIssueFormDialog: React.FC<{
 
   // Enter pindah ke kolom berikutnya; Enter di relawan baris terakhir menambah baris baru.
   const onFieldKey = (e: React.KeyboardEvent, idx: number, field: 'qty' | 'volunteer') => {
-    if (e.key !== 'Enter') return;
+    if (e.key !== 'Enter' || e.shiftKey) return;
     e.preventDefault();
     if (field === 'qty') {
-      document.getElementById(`paper-volunteer-${idx}`)?.focus();
+      const next = document.getElementById(`paper-volunteer-${idx}`) as HTMLInputElement | null;
+      next?.focus();
+      next?.select();
     } else if (idx === rows.length - 1) {
       addRow();
     } else {
       focusItem(idx + 1);
     }
+  };
+
+  // Navigasi panah (atas/bawah/kiri/kanan) & Shift+Enter memakai gridNav; Enter biasa tetap memakai alur cepat onFieldKey.
+  const handleListKeyDownCapture = (e: React.KeyboardEvent<HTMLOListElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey) return;
+    handleGridKeyDown(e);
   };
 
   const handleClose = async () => {
@@ -151,7 +160,7 @@ export const PaperIssueFormDialog: React.FC<{
     <DialogShell
       size="xl"
       title="Input dari form kertas"
-      description="Salin Form Pengambilan Non-Food baris demi baris. Tab atau Enter untuk pindah kolom, Enter di kolom relawan baris terakhir untuk menambah baris."
+      description="Salin Form Pengambilan Non-Food baris demi baris. Pindah sel dengan tombol panah atau Tab; Enter di kolom relawan baris terakhir untuk menambah baris."
       onClose={handleClose}
       onSubmit={handleSave}
       footer={
@@ -180,18 +189,23 @@ export const PaperIssueFormDialog: React.FC<{
           <span>Nama relawan</span>
           <span>PIC</span>
         </div>
-        <ol className="divide-y divide-slate-100">
+        <ol className="divide-y divide-slate-100" onKeyDownCapture={handleListKeyDownCapture}>
           {rows.map((r, idx) => {
             const item = itemById.get(r.itemId);
             const isFilled = !!(r.itemId || r.qty.trim() || r.volunteer.trim());
             const problem = submitted && isFilled ? rowProblem(r) : '';
             return (
-              <li key={idx} className="grid grid-cols-[2rem_1fr_2.75rem] sm:grid-cols-[2rem_1fr_7rem_10rem_10rem_2.25rem] gap-2 px-3 py-2 items-start">
+              <li
+                key={idx}
+                data-grid-rowel
+                className="grid grid-cols-[2rem_1fr_2.75rem] sm:grid-cols-[2rem_1fr_7rem_10rem_10rem_2.25rem] gap-2 px-3 py-2 items-start"
+              >
                 <span className="pt-3 sm:pt-2 text-center font-mono text-slate-500">{idx + 1}</span>
                 <div className="min-w-0">
                   <SearchPicker
                     id={`paper-item-${idx}`}
                     size="sm"
+                    gridCol={0}
                     value={r.itemId}
                     options={itemOptions}
                     placeholder="Pilih barang"
@@ -220,6 +234,7 @@ export const PaperIssueFormDialog: React.FC<{
                     id={`paper-qty-${idx}`}
                     type="text"
                     inputMode="decimal"
+                    data-grid-col={1}
                     value={r.qty}
                     placeholder="0"
                     onChange={e => updateRow(idx, { qty: e.target.value })}
@@ -232,6 +247,7 @@ export const PaperIssueFormDialog: React.FC<{
                 <input
                   id={`paper-volunteer-${idx}`}
                   type="text"
+                  data-grid-col={2}
                   value={r.volunteer}
                   placeholder="Nama relawan"
                   onChange={e => updateRow(idx, { volunteer: e.target.value })}
@@ -243,6 +259,7 @@ export const PaperIssueFormDialog: React.FC<{
                   <SearchPicker
                     size="sm"
                     allowCustom
+                    gridCol={3}
                     noun="PIC"
                     value={r.pic}
                     options={picOptions}

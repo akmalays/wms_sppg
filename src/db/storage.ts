@@ -5421,6 +5421,10 @@ class WarehouseDatabase {
       lines: receivingLines,
       supplierSignature: metadata.supplierSignature,
       receiverSignature: metadata.receiverSignature,
+      documentationPhotos:
+        metadata.documentationPhotos && metadata.documentationPhotos.length > 0
+          ? [...metadata.documentationPhotos]
+          : undefined,
       createdAt: nowIso,
     };
 

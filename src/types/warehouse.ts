@@ -636,6 +636,8 @@ export interface ReceivePoMetadata {
   autoRecordExpense?: boolean;
   /** Biaya tambahan supplier (selep, kresek): masuk nota dan pengeluaran, tidak masuk stok. */
   extraCosts?: { id: string; label: string; amount: number; supplierName?: string }[];
+  /** Foto dokumentasi nota / kedatangan barang yang diambil saat penerimaan PO. */
+  documentationPhotos?: string[];
 }
 
 export interface PoReceivingDraft {
@@ -648,6 +650,7 @@ export interface PoReceivingDraft {
   supplierByPoiId: Record<string, string>;
   packByPoiId: Record<string, { price: string; size: string }>;
   extraCosts: { id: string; label: string; amount: number; supplierName?: string }[];
+  documentationPhotos?: string[];
   autoUpdateStock: boolean;
   autoRecordExpense: boolean;
   items: WeighedPoItemInput[];

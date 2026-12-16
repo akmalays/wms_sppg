@@ -21,6 +21,7 @@ import {
   updatePurchaseRequest,
 } from '../utils/purchaseRequests';
 import { PurchaseRequestDoc } from './print/PurchaseRequestDoc';
+import { handleGridKeyDown } from '../utils/gridNav';
 
 // Stok diisi sampai dua kali batas minimum.
 const RESTOCK_TARGET_MULTIPLIER = 2;
@@ -360,13 +361,14 @@ export const RestockPanel: React.FC<{ items: ItemMaster[] }> = ({ items }) => {
                   <th className="py-2.5 px-3 w-32 text-right">Subtotal</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              {/* Navigasi seperti spreadsheet: panah dan Enter pindah sel (lihat utils/gridNav) */}
+              <tbody className="divide-y divide-slate-100" onKeyDownCapture={handleGridKeyDown}>
                 {needRestock.map(item => {
                   const d = draftOf(item);
                   const ordered = orderOf(item);
                   const subtotal = Math.round(parseNum(d.qty) * parseNum(d.price));
                   return (
-                    <tr key={item.id} className={`align-top ${d.selected ? '' : 'bg-slate-50/60'}`}>
+                    <tr key={item.id} data-grid-rowel className={`align-top ${d.selected ? '' : 'bg-slate-50/60'}`}>
                       <td className="py-2.5 px-3">
                         <input
                           type="checkbox"
@@ -404,6 +406,7 @@ export const RestockPanel: React.FC<{ items: ItemMaster[] }> = ({ items }) => {
                             value={d.qty}
                             disabled={!canOrder}
                             onChange={e => updateDraft(item, { qty: e.target.value })}
+                            data-grid-col={0}
                             aria-label={`Jumlah pesan ${item.name}`}
                             className={`${TABLE_INPUT} text-right tabular-nums`}
                           />
@@ -418,6 +421,7 @@ export const RestockPanel: React.FC<{ items: ItemMaster[] }> = ({ items }) => {
                           disabled={!canOrder}
                           onChange={e => updateDraft(item, { supplier: e.target.value })}
                           placeholder={PENDING_SUPPLIER_NAME}
+                          data-grid-col={1}
                           aria-label={`Supplier ${item.name}`}
                           className={TABLE_INPUT}
                         />
@@ -430,6 +434,7 @@ export const RestockPanel: React.FC<{ items: ItemMaster[] }> = ({ items }) => {
                           disabled={!canOrder}
                           onChange={e => updateDraft(item, { price: e.target.value })}
                           placeholder="0"
+                          data-grid-col={2}
                           aria-label={`Harga satuan ${item.name}`}
                           className={`${TABLE_INPUT} text-right tabular-nums`}
                         />
